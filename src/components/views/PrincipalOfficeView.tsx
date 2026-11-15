@@ -1,0 +1,369 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import { dbService } from '../../services/db';
+import {
+  generateTemplate1Excel,
+  generateTemplate2Excel,
+  generateTemplate3Excel,
+  generateTemplate4Excel,
+  generateTemplate5Excel,
+} from '../../services/excelExporter';
+import {
+  buildTemplate1Spec,
+  buildTemplate2Spec,
+  buildTemplate3Spec,
+  buildTemplate4Spec,
+  buildTemplate5Spec,
+} from '../../services/reportLayoutSpec';
+import { PrintSheetPreview } from '../reports/PrintSheetPreview';
+import { FileDown } from 'lucide-react';
+
+export const PrincipalOfficeView: React.FC = () => {
+  const batches = dbService.getBatches();
+  const branches = dbService.getBranches();
+  const teachers = dbService.getTeachers();
+
+  const [activeTemplate, setActiveTemplate] = useState<'t1' | 't2' | 't3' | 't4' | 't5'>('t3');
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Parameter states
+  const [t1TeacherId, setT1TeacherId] = useState<string>(() => teachers[0]?.id || '');
+  const [t2Batch, setT2Batch] = useState<string>(() =>
+    batches.some((b) => b.name === '2022-2026') ? '2022-2026' : batches[0]?.name || ''
+  );
+  const [t2Branch, setT2Branch] = useState<string>('');
+  const [t3Ay, setT3Ay] = useState<string>('2025-26');
+  const [t5Sem, setT5Sem] = useState<number>(1);
+  const [t5Branch, setT5Branch] = useState<string>('ME');
+  const [t5Batch, setT5Batch] = useState<string>(() =>
+    batches.some((b) => b.name === '2022-2026') ? '2022-2026' : batches[0]?.name || ''
+  );
+  const [t5Ay, setT5Ay] = useState<string>('2022-2023');
+
+  const activeTeacherId = teachers.some((t) => t.id === t1TeacherId)
+    ? t1TeacherId
+    : teachers[0]?.id || '';
+
+  const handleDownload = async () => {
+    try {
+      setIsExporting(true);
+      setExportError(null);
+      let blob: Blob;
+      let filename = '';
+
+      if (activeTemplate === 't1') {
+        blob = await generateTemplate1Excel(activeTeacherId);
+        const t = teachers.find((x) => x.id === activeTeacherId);
+        filename = `Template_1_Faculty_History_${t?.name.replace(/\s+/g, '_') || 'Faculty'}.xlsx`;
+      } else if (activeTemplate === 't2') {
+        blob = await generateTemplate2Excel(t2Batch, t2Branch || undefined);
+        filename = `Template_2_Supplementary_Status_${t2Batch}_${t2Branch || 'ALL'}.xlsx`;
+      } else if (activeTemplate === 't3') {
+        blob = await generateTemplate3Excel(t3Ay);
+        filename = `Template_3_Program_Semester_Wise_${t3Ay}.xlsx`;
+      } else if (activeTemplate === 't4') {
+        blob = await generateTemplate4Excel();
+        filename = `Template_4_Graduation_Statistics_15Years.xlsx`;
+      } else {
+        const branchObj = branches.find((b) => b.code === t5Branch);
+        blob = await generateTemplate5Excel(
+          t5Sem,
+          branchObj ? branchObj.name : 'Engineering',
+          t5Branch,
+          t5Batch,
+          t5Ay
+        );
+        filename = `Template_5_Course_Faculty_Wise_S${t5Sem}_${t5Branch}.xlsx`;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      setExportError('Failed to generate Excel workbook. Please try again.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const t1Data = activeTeacherId ? dbService.getFacultyPerformanceHistory(activeTeacherId) : null;
+  const t2Data = dbService.getSupplementaryStatus(t2Batch, t2Branch || undefined);
+  const t3Data = dbService.getProgramSemesterWise(t3Ay);
+  const t4Data = dbService.getGraduationStatistics();
+  const t5Data = dbService.getCourseWiseFacultyWisePerformance(
+    t5Sem,
+    branches.find((b) => b.code === t5Branch)?.name || 'Mechanical Engineering',
+    t5Branch,
+    t5Batch,
+    t5Ay
+  );
+
+  const templates = [
+    { id: 't1' as const, num: 'Template 1', title: 'Faculty Performance History' },
+    { id: 't2' as const, num: 'Template 2', title: 'Supplementary Status' },
+    { id: 't3' as const, num: 'Template 3', title: 'Program & Semester Wise' },
+    { id: 't4' as const, num: 'Template 4', title: 'Graduation Statistics' },
+    { id: 't5' as const, num: 'Template 5', title: 'Course & Faculty Performance' },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Letterhead + Template Selector */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+          <div>
+            <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+              Office of the Principal · Examination Cell
+            </p>
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+              NIRMALA COLLEGE OF ENGINEERING TECHNOLOGY AND MANAGEMENT
+            </h1>
+            <p className="text-xs text-slate-500">
+              APJ Abdul Kalam Technological University (KTU) · College Code: NIE
+            </p>
+          </div>
+
+          <button
+            onClick={handleDownload}
+            disabled={isExporting || (activeTemplate === 't1' && !t1Data)}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 self-start sm:self-center"
+          >
+            <FileDown className="w-4 h-4" />
+            <span>{isExporting ? 'Generating...' : 'Download Excel (.xlsx)'}</span>
+          </button>
+        </div>
+
+        {exportError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{exportError}</p>
+        )}
+
+        {/* Template Selector */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          {templates.map((tpl) => {
+            const isSelected = activeTemplate === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                onClick={() => setActiveTemplate(tpl.id)}
+                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'border-slate-900 dark:border-indigo-500 bg-slate-50 dark:bg-slate-800'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
+                }`}
+              >
+                <span
+                  className={`block text-[11px] font-bold ${
+                    isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-500'
+                  }`}
+                >
+                  {tpl.num}
+                </span>
+                <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {tpl.title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Parameter Dropdowns + Live Preview */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
+        <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-3">
+          {activeTemplate === 't1' && (
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                Faculty:
+              </label>
+              <select
+                value={activeTeacherId}
+                onChange={(e) => setT1TeacherId(e.target.value)}
+                className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+              >
+                {teachers.length === 0 ? (
+                  <option value="">No faculty data uploaded yet</option>
+                ) : (
+                  teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.ktuFacultyId}) · {t.departmentCode}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          )}
+
+          {activeTemplate === 't2' && (
+            <>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  Batch:
+                </label>
+                <select
+                  value={t2Batch}
+                  onChange={(e) => setT2Batch(e.target.value)}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.name}>
+                      {b.name} ({b.regulationScheme} Scheme)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  Branch:
+                </label>
+                <select
+                  value={t2Branch}
+                  onChange={(e) => setT2Branch(e.target.value)}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">All Branches</option>
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.code}>
+                      {br.name} ({br.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+
+          {activeTemplate === 't3' && (
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                Academic Year:
+              </label>
+              <select
+                value={t3Ay}
+                onChange={(e) => setT3Ay(e.target.value)}
+                className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+              >
+                <option value="2025-26">AY 2025-26</option>
+                <option value="2024-25">AY 2024-25</option>
+                <option value="2023-24">AY 2023-24</option>
+                <option value="2022-23">AY 2022-23</option>
+              </select>
+            </div>
+          )}
+
+          {activeTemplate === 't4' && (
+            <span className="text-xs text-slate-500 font-medium">
+              2012–2026 Cohorts
+            </span>
+          )}
+
+          {activeTemplate === 't5' && (
+            <>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  Semester:
+                </label>
+                <select
+                  value={t5Sem}
+                  onChange={(e) => setT5Sem(parseInt(e.target.value))}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                    <option key={s} value={s}>
+                      S{s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  Department:
+                </label>
+                <select
+                  value={t5Branch}
+                  onChange={(e) => setT5Branch(e.target.value)}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.code}>
+                      {br.name} ({br.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  Batch:
+                </label>
+                <select
+                  value={t5Batch}
+                  onChange={(e) => setT5Batch(e.target.value)}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.name}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600 dark:text-slate-400 font-medium">
+                  AY:
+                </label>
+                <select
+                  value={t5Ay}
+                  onChange={(e) => setT5Ay(e.target.value)}
+                  className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  <option value="2022-2023">2022-2023</option>
+                  <option value="2023-2024">2023-2024</option>
+                  <option value="2024-2025">2024-2025</option>
+                  <option value="2025-2026">2025-2026</option>
+                </select>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Live Report Preview (driven by canonical GridSheetSpec matching Excel exports) */}
+        <div className="p-4">
+          {(() => {
+            if (activeTemplate === 't1') {
+              if (!t1Data) {
+                return (
+                  <p className="text-xs text-slate-500 p-4 text-center">
+                    Select a faculty member to preview Template 1.
+                  </p>
+                );
+              }
+              return <PrintSheetPreview spec={buildTemplate1Spec(t1Data)} />;
+            }
+            if (activeTemplate === 't2') {
+              return <PrintSheetPreview spec={buildTemplate2Spec(t2Data)} />;
+            }
+            if (activeTemplate === 't3') {
+              return <PrintSheetPreview spec={buildTemplate3Spec(t3Data)} />;
+            }
+            if (activeTemplate === 't4') {
+              return <PrintSheetPreview spec={buildTemplate4Spec({ batches: t4Data })} />;
+            }
+            return <PrintSheetPreview spec={buildTemplate5Spec(t5Data)} />;
+          })()}
+        </div>
+      </div>
+    </div>
+  );
+};
