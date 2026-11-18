@@ -4,7 +4,15 @@
  */
 
 import { Student, BranchCode } from '../types';
-import { BRANCH_DISPLAY_ORDER } from './db';
+
+export const BRANCH_DISPLAY_ORDER: { code: BranchCode; label: string }[] = [
+  { code: 'AD', label: 'Artificial Intelligence & Data Science' },
+  { code: 'CE', label: 'Civil Engineering' },
+  { code: 'CS', label: 'Computer Science' },
+  { code: 'CY', label: 'Cyber Security' },
+  { code: 'MC', label: 'Mechatronics Engineering' },
+  { code: 'ME', label: 'Mechanical Engineering' },
+];
 
 export interface BranchStudentGroup {
   groupKey: string;
@@ -50,14 +58,12 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
   const groups: BranchStudentGroup[] = [];
 
   const SHEET_NAMES: Record<BranchCode, string> = {
-    AD: 'AI & Data Science',
-    CE: 'Civil Engineering',
-    CS: 'Computer Science',
-    CY: 'Cyber Security',
-    EEE: 'Electrical & Electronics',
-    ECE: 'Electronics & Comm',
-    MC: 'Mechatronics Engineering',
-    ME: 'Mechanical Engineering',
+    AD: 'AI & Data Science (AD)',
+    CE: 'Civil Engineering (CE)',
+    CS: 'Computer Science (CS)',
+    CY: 'Cyber Security (CY)',
+    MC: 'Mechatronics Engineering (MC)',
+    ME: 'Mechanical Engineering (ME)',
   };
 
   for (const branch of BRANCH_DISPLAY_ORDER) {
@@ -71,8 +77,8 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
         if (aBatch.length > 0) {
           groups.push({
             groupKey: 'CS_A',
-            title: 'Computer Science (A Batch)',
-            sheetName: 'Computer Science - A Batch',
+            title: 'Computer Science (CS) — A Batch',
+            sheetName: 'Computer Science - A Batch (CS)',
             branchCode: 'CS',
             division: 'A Batch',
             students: aBatch,
@@ -81,8 +87,8 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
         if (bBatch.length > 0) {
           groups.push({
             groupKey: 'CS_B',
-            title: 'Computer Science (B Batch)',
-            sheetName: 'Computer Science - B Batch',
+            title: 'Computer Science (CS) — B Batch',
+            sheetName: 'Computer Science - B Batch (CS)',
             branchCode: 'CS',
             division: 'B Batch',
             students: bBatch,
@@ -91,8 +97,8 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
         if (otherCs.length > 0) {
           groups.push({
             groupKey: 'CS',
-            title: 'Computer Science',
-            sheetName: 'Computer Science',
+            title: 'Computer Science (CS)',
+            sheetName: 'Computer Science (CS)',
             branchCode: 'CS',
             students: otherCs,
           });
@@ -100,8 +106,8 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
       } else {
         groups.push({
           groupKey: 'CS',
-          title: 'Computer Science',
-          sheetName: 'Computer Science',
+          title: 'Computer Science (CS)',
+          sheetName: 'Computer Science (CS)',
           branchCode: 'CS',
           students: branchStudents,
         });
@@ -111,7 +117,7 @@ export function groupStudentsByBranch(students: Student[]): BranchStudentGroup[]
 
     groups.push({
       groupKey: branch.code,
-      title: branch.label,
+      title: `${branch.label} (${branch.code})`,
       sheetName: SHEET_NAMES[branch.code],
       branchCode: branch.code,
       students: branchStudents,

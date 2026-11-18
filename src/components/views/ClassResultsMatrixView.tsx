@@ -465,7 +465,7 @@ export const ClassResultsMatrixView: React.FC<ClassResultsMatrixViewProps> = ({
             >
               {branches.map((b) => (
                 <option key={b.id} value={b.code}>
-                  {b.code} — {b.name}
+                  {b.name} ({b.code})
                 </option>
               ))}
             </select>

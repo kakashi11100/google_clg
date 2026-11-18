@@ -13,8 +13,9 @@ export interface User {
   title: string;
 }
 
-export type BranchCode = 'AD' | 'CE' | 'CS' | 'CY' | 'EEE' | 'ECE' | 'MC' | 'ME';
-export type StudentBranchCode = BranchCode | 'UNASSIGNED';
+export type BranchCode = 'AD' | 'CE' | 'CS' | 'CY' | 'MC' | 'ME';
+export type LegacyBranchCode = 'EEE' | 'ECE';
+export type StudentBranchCode = BranchCode | LegacyBranchCode | 'COMMON' | 'UNASSIGNED';
 
 export interface Branch {
   id: string;
@@ -31,11 +32,13 @@ export interface Batch {
   regulationScheme: '2015' | '2019' | '2024';
 }
 
+export type SemesterValue = number | 'Unknown' | 'Unassigned';
+
 export interface Subject {
   id: string;
   code: string; // e.g. 'MAT101'
   name: string; // e.g. 'LINEAR ALGEBRA AND CALCULUS'
-  semester: number; // 1 to 8
+  semester: SemesterValue; // 1 to 8 or 'Unknown'/'Unassigned'
   credits: number;
   scheme: '2015' | '2019' | '2024';
   isLab: boolean;
@@ -59,7 +62,7 @@ export interface TeacherAllocation {
   branchCode: StudentBranchCode;
   batchName: string;
   academicYear: string; // e.g. '2022-2023'
-  semester: number;
+  semester: SemesterValue;
   isMainFaculty: boolean;
   isQpSetter: boolean;
 }
@@ -126,7 +129,7 @@ export interface ResultAttempt {
   studentId: string;
   registerNumber: string;
   subjectCode: string;
-  semester: number;
+  semester: SemesterValue;
   academicYear: string;
   examMonthYear: string;
   attemptType: 'regular' | 'supplementary' | 'revaluation';
@@ -187,7 +190,7 @@ export interface PdfReviewItem {
   studentName: string;
   detectedBranch: StudentBranchCode;
   detectedBatch: string;
-  semester: number;
+  semester: SemesterValue;
   academicYear: string;
   examMonthYear: string;
   admissionType: 'regular' | 'lateral_entry';
@@ -254,10 +257,8 @@ export const KTU_SCHEME_2019: KTUSchemeDefinition = {
 export const BRANCHES_LIST: Branch[] = [
   { id: '1', code: 'AD', name: 'Artificial Intelligence & Data Science' },
   { id: '2', code: 'CE', name: 'Civil Engineering' },
-  { id: '3', code: 'CS', name: 'Computer Science & Engineering', divisions: ['A Batch', 'B Batch'] },
-  { id: '4', code: 'CY', name: 'Computer Science (Cyber Security)' },
-  { id: '5', code: 'EEE', name: 'Electrical & Electronics Engineering' },
-  { id: '6', code: 'ECE', name: 'Electronics & Communication Engineering' },
-  { id: '7', code: 'MC', name: 'Mechatronics Engineering' },
-  { id: '8', code: 'ME', name: 'Mechanical Engineering' },
+  { id: '3', code: 'CS', name: 'Computer Science', divisions: ['A Batch', 'B Batch'] },
+  { id: '4', code: 'CY', name: 'Cyber Security' },
+  { id: '5', code: 'MC', name: 'Mechatronics Engineering' },
+  { id: '6', code: 'ME', name: 'Mechanical Engineering' },
 ];

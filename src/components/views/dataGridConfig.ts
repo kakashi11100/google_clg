@@ -4,6 +4,7 @@
  */
 
 import { dbService, AdminTableName, formatReportStudentName } from '../../services/db';
+import { formatSemesterLabel } from '../../services/semesterParser';
 import { VALID_EDITABLE_GRADES } from '../../types';
 
 export type ColumnInputType =
@@ -54,7 +55,7 @@ const getBatchOptions = (): SelectOption[] => [
 ];
 
 const getBranchOptions = (): SelectOption[] => [
-  ...dbService.getBranches().map((b) => ({ value: b.code, label: `${b.code} - ${b.name}` })),
+  ...dbService.getBranches().map((b) => ({ value: b.code, label: `${b.name} (${b.code})` })),
   { value: 'UNASSIGNED', label: 'UNASSIGNED' },
 ];
 
@@ -149,7 +150,7 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         requiredOnCreate: true,
         defaultCreateValue: '1',
         getOptions: () => SEMESTER_OPTIONS,
-        formatDisplay: (r) => `S${r.semester}`,
+        formatDisplay: (r) => formatSemesterLabel(r.semester),
       },
       {
         key: 'academicYear',
@@ -549,7 +550,7 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         requiredOnCreate: true,
         defaultCreateValue: '1',
         getOptions: () => SEMESTER_OPTIONS,
-        formatDisplay: (r) => `S${r.semester}`,
+        formatDisplay: (r) => formatSemesterLabel(r.semester),
       },
       {
         key: 'credits',
@@ -654,7 +655,7 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         requiredOnCreate: true,
         defaultCreateValue: '1',
         getOptions: () => SEMESTER_OPTIONS,
-        formatDisplay: (r) => `S${r.semester}`,
+        formatDisplay: (r) => formatSemesterLabel(r.semester),
       },
       {
         key: 'academicYear',
@@ -725,7 +726,7 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         requiredOnCreate: true,
         defaultCreateValue: '1',
         getOptions: () => SEMESTER_OPTIONS,
-        formatDisplay: (r) => `S${r.semester}`,
+        formatDisplay: (r) => formatSemesterLabel(r.semester),
       },
       {
         key: 'regularSgpa',

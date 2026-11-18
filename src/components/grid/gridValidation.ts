@@ -72,7 +72,7 @@ export function validateTableCell(
   if (table === 'students') {
     if (field === 'registerNumber') {
       const reg = String(value ?? '').trim().toUpperCase();
-      if (!REG_NO_REGEX.test(reg) && !/^PENDING-[A-Z0-9\-_]+$/.test(reg)) {
+      if (!REG_NO_REGEX.test(reg) && !/^PENDING-\S/.test(reg)) {
         return 'Must match NIE##XX### or PENDING-...';
       }
       if (others.some((s) => String(s.registerNumber || '').toUpperCase() === reg)) {

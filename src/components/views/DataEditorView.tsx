@@ -554,7 +554,7 @@ export const DataEditorView: React.FC<DataEditorViewProps> = ({
       if (config.hasBranchFilter && filterBranch) {
         const bCode = String(row._branchCode || row.branchCode || row.departmentCode || '').toUpperCase();
         if (filterBranch === 'UNASSIGNED') {
-          const valid = ['AD', 'CE', 'CS', 'CY', 'EEE', 'ECE', 'MC', 'ME'].includes(bCode);
+          const valid = ['AD', 'CE', 'CS', 'CY', 'MC', 'ME'].includes(bCode);
           if (valid) return false;
         } else if (bCode !== filterBranch) {
           return false;
@@ -591,15 +591,13 @@ export const DataEditorView: React.FC<DataEditorViewProps> = ({
   // Branch chip counts when on Students table (respecting batch & status filters)
   const studentBranchChipCounts = useMemo(() => {
     if (selectedTable !== 'students') return null;
-    const validCodes = new Set(['AD', 'CE', 'CS', 'CY', 'EEE', 'ECE', 'MC', 'ME']);
+    const validCodes = new Set(['AD', 'CE', 'CS', 'CY', 'MC', 'ME']);
     const counts: Record<string, number> = {
       ALL: 0,
       AD: 0,
       CE: 0,
       CS: 0,
       CY: 0,
-      EEE: 0,
-      ECE: 0,
       MC: 0,
       ME: 0,
       UNASSIGNED: 0,
@@ -1225,8 +1223,6 @@ export const DataEditorView: React.FC<DataEditorViewProps> = ({
                       { code: 'CE', label: 'CE', count: studentBranchChipCounts.CE },
                       { code: 'CS', label: 'CS', count: studentBranchChipCounts.CS },
                       { code: 'CY', label: 'CY', count: studentBranchChipCounts.CY },
-                      { code: 'EEE', label: 'EEE', count: studentBranchChipCounts.EEE },
-                      { code: 'ECE', label: 'ECE', count: studentBranchChipCounts.ECE },
                       { code: 'MC', label: 'MC', count: studentBranchChipCounts.MC },
                       { code: 'ME', label: 'ME', count: studentBranchChipCounts.ME },
                       ...(studentBranchChipCounts.UNASSIGNED > 0
@@ -1286,7 +1282,7 @@ export const DataEditorView: React.FC<DataEditorViewProps> = ({
                         <option value="">All Branches</option>
                         {branches.map((b) => (
                           <option key={b.id} value={b.code}>
-                            {b.code} ({b.name})
+                            {b.name} ({b.code})
                           </option>
                         ))}
                       </select>

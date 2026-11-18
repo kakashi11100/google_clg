@@ -264,6 +264,23 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
           ? await processSpreadsheetInQueue(file, false)
           : await parsePdfFile(file, adminUser);
 
+        if (result.duplicateHandled) {
+          duplicateFiles++;
+          setBatchQueue((prev) =>
+            prev.map((item, idx) =>
+              idx === i
+                ? {
+                    ...item,
+                    status: 'duplicate',
+                    message: result.message || result.details || 'Duplicate file skipped',
+                    result,
+                  }
+                : item
+            )
+          );
+          continue;
+        }
+
         successFiles++;
         totalRecords += result.recordsParsed;
 
@@ -605,6 +622,19 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
                     </p>
                     {item.message && (
                       <p className="text-[11px] text-slate-500 mt-0.5">{item.message}</p>
+                    )}
+                    {item.result?.warnings && item.result.warnings.length > 0 && (
+                      <div className="mt-1 space-y-0.5">
+                        {item.result.warnings.map((w, wIdx) => (
+                          <p
+                            key={wIdx}
+                            className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1"
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{w}</span>
+                          </p>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </div>

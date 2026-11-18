@@ -10,8 +10,10 @@ import {
   DiagnosticTeacherSample,
   LiveDiagnosticReport,
   CleanupPreviewData,
+  isPlaceholderStudentName,
 } from '../../services/db';
 import { StorageStats } from '../../services/storageEngine';
+import { formatSemesterLabel } from '../../services/semesterParser';
 import {
   Download,
   Upload,
@@ -89,6 +91,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
   const [dupStudentKeeper, setDupStudentKeeper] = useState<Record<string, string>>({});
   const [dupTeacherKeeper, setDupTeacherKeeper] = useState<Record<string, string>>({});
   const [selectedUnusedTeachers, setSelectedUnusedTeachers] = useState<Set<string>>(new Set());
+  const [expandedMissingAdmKey, setExpandedMissingAdmKey] = useState<string | null>(null);
   const [migratingIdb, setMigratingIdb] = useState(false);
   const [manualBackupFile, setManualBackupFile] = useState<string | null>(null);
   const [report, setReport] = useState<SessionCleanupReport>({
@@ -148,6 +151,8 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
   const branchFixPreview = dbService.previewStudentBranchFixes();
   const pendingMatchProposals = dbService.getExistingPendingMatchProposals();
   const statusSyncPreview = dbService.previewStatusSyncFromCurrentBatches(selectedCurrentBatches);
+  const unresolvedSupplementaryAttempts = dbService.getUnresolvedSupplementaryAttempts();
+  const crossBatchEvidence = dbService.inspectCrossBatchMismatchEvidence();
 
   const allBatchCheckOptions = useMemo(() => {
     const known = new Set<string>(['2026-2030', '2025-2029', '2024-2028', '2023-2027', '2022-2026']);
@@ -876,7 +881,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
                 {subjectBackfillPreview.map((item) => (
                   <tr key={item.subjectId}>
                     <td className="py-1.5 px-3 font-mono font-bold">{item.code}</td>
-                    <td className="py-1.5 px-3 font-mono">S{item.semester} · {item.branchCode}</td>
+                    <td className="py-1.5 px-3 font-mono">{formatSemesterLabel(item.semester)} · {item.branchCode}</td>
                     <td className="py-1.5 px-3 font-mono text-rose-600">{item.currentName}</td>
                     <td className="py-1.5 px-3 font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.proposedName}
@@ -900,7 +905,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
                 Fix 3 · Current Batches &amp; Apply Student Status
               </h2>
               <p className="text-xs text-slate-500">
-                Tick currently studying batches (default: <strong>2023-2027, 2024-2028, 2025-2029, 2026-2030</strong>). <strong>2022-2026</strong> and older batches become <strong>Graduated</strong> (kept in the database for Templates 2, 3 and 4). Manually Inactive students remain Inactive.
+                Tick currently studying batches (default: <strong>2023-2027, 2024-2028, 2025-2029, 2026-2030</strong>). PDF-only students in <strong>2022-2026</strong> and older batches become <strong>Graduated</strong>, while <strong>.xlsx-uploaded students (2020–2026)</strong> stay <strong>Active</strong> (keeping their true batch for Templates 2, 3 and 4). Manually Inactive students remain Inactive.
               </p>
             </div>
           </div>
@@ -1208,31 +1213,76 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {diag.missingAdmRealNameByBatchBranch.map((grp) => (
-                    <tr key={grp.key}>
-                      <td className="py-1.5 px-3 font-mono font-semibold">{grp.batchName}</td>
-                      <td className="py-1.5 px-3 font-mono font-bold">{grp.branchCode}</td>
-                      <td className="py-1.5 px-3 text-center font-mono font-bold">{grp.count}</td>
-                      <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300">
-                        {grp.samples.slice(0, 3).map((s) => `${s.name} (${s.registerNumber})`).join(', ')}
-                        {grp.count > 3 ? ` +${grp.count - 3} more` : ''}
-                      </td>
-                      <td className="py-1.5 px-3 text-right">
-                        {onNavigateToIngestion && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onNavigateToIngestion({ batchName: grp.batchName, branchCode: grp.branchCode })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 rounded cursor-pointer"
-                          >
-                            <FileUp className="w-3 h-3" />
-                            Upload student list for this batch
-                          </button>
+                  {diag.missingAdmRealNameByBatchBranch.map((grp) => {
+                    const isExpanded = expandedMissingAdmKey === grp.key;
+                    const fullList = isExpanded
+                      ? dbService
+                          .getStudents()
+                          .filter(
+                            (s) =>
+                              (s.batchName || 'Unassigned') === grp.batchName &&
+                              (s.branchCode || 'UNASSIGNED') === grp.branchCode &&
+                              !isPlaceholderStudentName(s.name) &&
+                              (!s.admissionNumber || s.admissionNumber.trim() === '')
+                          )
+                          .sort((a, b) => a.registerNumber.localeCompare(b.registerNumber))
+                      : [];
+                    return (
+                      <React.Fragment key={grp.key}>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono font-semibold">{grp.batchName}</td>
+                          <td className="py-1.5 px-3 font-mono font-bold">{grp.branchCode}</td>
+                          <td className="py-1.5 px-3 text-center font-mono font-bold">{grp.count}</td>
+                          <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300">
+                            {grp.samples.slice(0, 3).map((s) => `${s.name} (${s.registerNumber})`).join(', ')}
+                            {grp.count > 3 ? ` +${grp.count - 3} more` : ''}
+                          </td>
+                          <td className="py-1.5 px-3 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedMissingAdmKey(isExpanded ? null : grp.key)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 rounded cursor-pointer"
+                            >
+                              {isExpanded ? 'Hide list' : `Show all (${grp.count})`}
+                            </button>
+                            {onNavigateToIngestion && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onNavigateToIngestion({ batchName: grp.batchName, branchCode: grp.branchCode })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 rounded cursor-pointer"
+                              >
+                                <FileUp className="w-3 h-3" />
+                                Upload student list for this batch
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr>
+                            <td colSpan={5} className="bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2">
+                              <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px]">
+                                {fullList.map((stu) => (
+                                  <div
+                                    key={stu.id}
+                                    className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                                  >
+                                    <span className="font-medium truncate">{stu.name}</span>
+                                    <span className="font-mono text-slate-500 shrink-0">
+                                      {stu.registerNumber}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </td>
-                    </tr>
-                  ))}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1251,8 +1301,80 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
                   key={c.id}
                   className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-700 rounded"
                 >
-                  {c.code} ({c.branchCode} S{c.semester})
+                  {c.code} ({c.branchCode} {formatSemesterLabel(c.semester)})
                 </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Unresolved Supplementary Semesters — Unknown (never defaulted to S1) */}
+        {unresolvedSupplementaryAttempts.length > 0 && (
+          <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-2">
+            <div>
+              <p className="font-semibold text-amber-800 dark:text-amber-200">
+                Unresolved Supplementary Semesters — Marked &quot;Unknown&quot; ({unresolvedSupplementaryAttempts.length})
+              </p>
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                Neither the student&apos;s own regular attempts nor the batch&apos;s regular attempts contained these course codes, so they were kept as &quot;Unknown&quot; instead of defaulting to S1.
+              </p>
+            </div>
+            <div className="max-h-52 overflow-y-auto border border-amber-200 dark:border-amber-800 rounded bg-white dark:bg-slate-900">
+              <table className="w-full text-[11px]">
+                <thead className="bg-amber-100/70 dark:bg-amber-950 text-left text-slate-700 dark:text-slate-300">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Reg No</th>
+                    <th className="px-2.5 py-1.5">Student Name</th>
+                    <th className="px-2.5 py-1.5">Batch</th>
+                    <th className="px-2.5 py-1.5">Branch</th>
+                    <th className="px-2.5 py-1.5">Course</th>
+                    <th className="px-2.5 py-1.5">Exam Session</th>
+                    <th className="px-2.5 py-1.5">Grade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {unresolvedSupplementaryAttempts.map((u) => (
+                    <tr key={u.attemptId}>
+                      <td className="px-2.5 py-1.5 font-mono">{u.registerNumber}</td>
+                      <td className="px-2.5 py-1.5">{u.studentName}</td>
+                      <td className="px-2.5 py-1.5 font-mono">{u.batchName}</td>
+                      <td className="px-2.5 py-1.5 font-mono">{u.branchCode}</td>
+                      <td className="px-2.5 py-1.5 font-mono font-semibold">{u.subjectCode}</td>
+                      <td className="px-2.5 py-1.5">{u.examMonthYear}</td>
+                      <td className="px-2.5 py-1.5 font-mono">{u.grade}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Cross-Batch Audit Evidence (Non-Destructive, Read-Only) */}
+        {crossBatchEvidence.length > 0 && (
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2">
+            <div>
+              <p className="font-semibold text-slate-800 dark:text-slate-200">
+                Cross-Batch Records Preserved for Audit ({crossBatchEvidence.length})
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Records whose stored batch differs from their register-number batch are preserved untouched with source evidence below.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              {crossBatchEvidence.map((ev) => (
+                <div
+                  key={ev.studentId}
+                  className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] space-y-0.5"
+                >
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    <span className="font-mono">{ev.registerNumber}</span> — {ev.name} (Stored Batch: <strong>{ev.storedBatchName}</strong> · Reg-No Batch: <strong>{ev.regDerivedBatchName}</strong> · Branch: {ev.storedBranchCode})
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400">
+                    Evidence: {ev.attemptsCount} result(s) · Sessions: {ev.examSessions.join(', ') || '—'} · Source files: {ev.sourceFiles.join(', ') || '—'}
+                  </p>
+                  <p className="text-amber-700 dark:text-amber-300">{ev.likelyCause}</p>
+                </div>
               ))}
             </div>
           </div>
@@ -1752,6 +1874,116 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Legacy Removed Branches (EEE / ECE) Preserved for Review */}
+      {(diag.legacyBranchRecords.students.length > 0 ||
+        diag.legacyBranchRecords.subjects.length > 0 ||
+        diag.legacyBranchRecords.teachers.length > 0) && (
+        <div className="p-4 bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl space-y-3">
+          <div>
+            <h2 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+              Legacy Branch Records for Review (EEE / ECE) — Preserved, Not Deleted
+            </h2>
+            <p className="text-xs text-amber-800 dark:text-amber-300">
+              EEE and ECE were removed from the college&apos;s 6 official programs (AD, CE, CS, CY, MC, ME). Existing records below were kept intact for your review—you can inspect or reassign them in the Data Grid.
+            </p>
+          </div>
+
+          {diag.legacyBranchRecords.students.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Students ({diag.legacyBranchRecords.students.length})
+              </p>
+              <div className="overflow-x-auto max-h-56 overflow-y-auto rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-amber-50 dark:bg-amber-950/50 text-slate-600 dark:text-slate-400">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Reg No</th>
+                      <th className="px-2.5 py-1.5">Adm No</th>
+                      <th className="px-2.5 py-1.5">Name</th>
+                      <th className="px-2.5 py-1.5">Branch</th>
+                      <th className="px-2.5 py-1.5">Batch</th>
+                      <th className="px-2.5 py-1.5">Results</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {diag.legacyBranchRecords.students.map((st) => (
+                      <tr key={st.id}>
+                        <td className="px-2.5 py-1.5 font-mono">{st.registerNumber}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{st.admissionNumber || '—'}</td>
+                        <td className="px-2.5 py-1.5">{st.name}</td>
+                        <td className="px-2.5 py-1.5 font-semibold text-amber-700 dark:text-amber-400">{st.branchCode}</td>
+                        <td className="px-2.5 py-1.5">{st.batchName}</td>
+                        <td className="px-2.5 py-1.5">{st.attemptCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {diag.legacyBranchRecords.subjects.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Courses ({diag.legacyBranchRecords.subjects.length})
+              </p>
+              <div className="overflow-x-auto max-h-56 overflow-y-auto rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-amber-50 dark:bg-amber-950/50 text-slate-600 dark:text-slate-400">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Course Code</th>
+                      <th className="px-2.5 py-1.5">Course Name</th>
+                      <th className="px-2.5 py-1.5">Sem</th>
+                      <th className="px-2.5 py-1.5">Branch</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {diag.legacyBranchRecords.subjects.map((sub) => (
+                      <tr key={sub.id}>
+                        <td className="px-2.5 py-1.5 font-mono">{sub.code}</td>
+                        <td className="px-2.5 py-1.5">{sub.name}</td>
+                        <td className="px-2.5 py-1.5">{formatSemesterLabel(sub.semester)}</td>
+                        <td className="px-2.5 py-1.5 font-semibold text-amber-700 dark:text-amber-400">{sub.branchCode}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {diag.legacyBranchRecords.teachers.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Teachers ({diag.legacyBranchRecords.teachers.length})
+              </p>
+              <div className="overflow-x-auto max-h-56 overflow-y-auto rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-amber-50 dark:bg-amber-950/50 text-slate-600 dark:text-slate-400">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Name</th>
+                      <th className="px-2.5 py-1.5">KTU ID</th>
+                      <th className="px-2.5 py-1.5">Department</th>
+                      <th className="px-2.5 py-1.5">Courses</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {diag.legacyBranchRecords.teachers.map((t) => (
+                      <tr key={t.id}>
+                        <td className="px-2.5 py-1.5">{t.name}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{t.ktuFacultyId}</td>
+                        <td className="px-2.5 py-1.5 font-semibold text-amber-700 dark:text-amber-400">{t.departmentCode}</td>
+                        <td className="px-2.5 py-1.5">{t.allocationCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

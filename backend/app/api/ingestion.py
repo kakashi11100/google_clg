@@ -27,6 +27,7 @@ from app.services.parser.student_list_parser import (
     SHORT_ROLL_REGEX,
     infer_branch_code,
     infer_batch_name,
+    normalize_branch_code,
     normalize_header,
     normalize_name,
 )
@@ -105,7 +106,10 @@ async def upload_multiple_files(
             else:
                 res = await process_single_pdf(file, current_user, db, force=force)
             results.append(res)
-            success_count += 1
+            if isinstance(res, dict) and res.get("status") == "duplicate":
+                duplicate_count += 1
+            else:
+                success_count += 1
         except HTTPException as e:
             if e.status_code == 409:
                 duplicate_count += 1
@@ -144,6 +148,16 @@ async def clear_ingestion_history(
     return {"status": "success", "message": "All ingestion history and checksums cleared"}
 
 
+BRANCH_FULL_NAMES: Dict[str, str] = {
+    "AD": "Artificial Intelligence & Data Science",
+    "CE": "Civil Engineering",
+    "CS": "Computer Science & Engineering",
+    "CY": "Cyber Security",
+    "MC": "Mechatronics Engineering",
+    "ME": "Mechanical Engineering",
+}
+
+
 async def _ensure_branch_and_batch(
     db: AsyncSession,
     branches_by_code: Dict[str, Branch],
@@ -151,11 +165,12 @@ async def _ensure_branch_and_batch(
     branch_code: str,
     batch_name: str,
 ) -> tuple[int, int]:
-    if branch_code not in branches_by_code:
-        br = Branch(code=branch_code, name=branch_code)
+    norm_code = normalize_branch_code(branch_code) or branch_code.strip().upper()
+    if norm_code not in branches_by_code:
+        br = Branch(code=norm_code, name=BRANCH_FULL_NAMES.get(norm_code, norm_code))
         db.add(br)
         await db.flush()
-        branches_by_code[branch_code] = br
+        branches_by_code[norm_code] = br
 
     if batch_name not in batches_by_name:
         try:
@@ -175,7 +190,7 @@ async def _ensure_branch_and_batch(
         await db.flush()
         batches_by_name[batch_name] = bt
 
-    return branches_by_code[branch_code].id, batches_by_name[batch_name].id
+    return branches_by_code[norm_code].id, batches_by_name[batch_name].id
 
 
 async def process_student_list_file(
@@ -280,7 +295,7 @@ async def process_student_list_file(
 
         counts["total"] += 1
         inferred_branch = infer_branch_code(raw_branch, raw_reg, sheet_name, adm_no)
-        branch_code = inferred_branch or "CS"
+        branch_code = normalize_branch_code(inferred_branch or raw_branch, raw_reg) or "UNASSIGNED"
         inferred_batch = infer_batch_name(raw_batch, raw_reg, adm_no)
         batch_name = inferred_batch or "2022-2026"
 
@@ -550,7 +565,7 @@ async def process_student_list_file(
             if op.get("branch_code") or op.get("batch_name"):
                 cur_br = branches_by_id.get(st.branch_id)
                 cur_bt = batches_by_id.get(st.batch_id)
-                eff_br_code = op.get("branch_code") or (cur_br.code if cur_br else "CS")
+                eff_br_code = normalize_branch_code(op.get("branch_code") or (cur_br.code if cur_br else "UNASSIGNED")) or "UNASSIGNED"
                 eff_bt_name = op.get("batch_name") or (cur_bt.name if cur_bt else "2022-2026")
                 br_id, bt_id = await _ensure_branch_and_batch(
                     db, branches_by_code, batches_by_name, eff_br_code, eff_bt_name
@@ -670,10 +685,17 @@ async def process_single_pdf(file: UploadFile, current_user: User, db: AsyncSess
     existing = res.scalar_one_or_none()
     if existing and not force:
         date_str = existing.uploaded_at.strftime("%d/%m/%Y, %H:%M:%S") if existing.uploaded_at else "a previous session"
-        raise HTTPException(
-            status_code=409,
-            detail=f"Duplicate file: matches previously ingested '{existing.file_name}' uploaded on {date_str}"
-        )
+        return {
+            "status": "duplicate",
+            "duplicate_handled": True,
+            "file_id": str(existing.id),
+            "filename": file.filename,
+            "existing_filename": existing.file_name,
+            "document_type": existing.file_type,
+            "records_parsed": 0,
+            "records_skipped": existing.parsed_records,
+            "message": f"Duplicate PDF handled: matches previously ingested '{existing.file_name}' uploaded on {date_str}; skipped insertion.",
+        }
 
     # Save to storage abstraction
     storage = get_storage_service()
@@ -683,16 +705,20 @@ async def process_single_pdf(file: UploadFile, current_user: User, db: AsyncSess
     # Classify & Parse
     doc_type = classify_pdf_layout(file_path)
     records_parsed = 0
+    warnings: List[str] = []
 
     if doc_type == "course_book":
         parsed = CourseBookParser.parse(file_path)
         records_parsed = len(parsed.get("allocations", []))
+        warnings = list(parsed.get("warnings", []))
     elif doc_type == "semester_grade_card":
         parsed = GradeCardParser.parse(file_path)
         records_parsed = len(parsed.get("records", []))
+        warnings = list(parsed.get("warnings", []))
     else:
         parsed = UniversityResultSheetParser.parse(file_path)
         records_parsed = len(parsed.get("records", []))
+        warnings = list(parsed.get("warnings", []))
 
     if records_parsed <= 0:
         raise HTTPException(
@@ -729,8 +755,10 @@ async def process_single_pdf(file: UploadFile, current_user: User, db: AsyncSess
 
     return {
         "status": "success",
+        "duplicate_handled": False,
         "file_id": str(uploaded_record.id),
         "filename": file.filename,
         "document_type": doc_type,
         "records_parsed": records_parsed,
+        "warnings": warnings,
     }

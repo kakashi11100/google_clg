@@ -167,7 +167,7 @@ const BATCH_HEADER_ALIASES = new Set([
 ]);
 
 function inferBranchCode(rawBranch?: string, regNo?: string, sheetName?: string, admOrRoll?: string): BranchCode | null {
-  const validCodes: BranchCode[] = ['AD', 'CE', 'CS', 'CY', 'EEE', 'ECE', 'MC', 'ME'];
+  const validCodes: BranchCode[] = ['AD', 'CE', 'CS', 'CY', 'MC', 'ME'];
 
   const matchStringToBranch = (val: string): BranchCode | null => {
     const clean = val.trim().toUpperCase();
@@ -178,8 +178,6 @@ function inferBranchCode(rawBranch?: string, regNo?: string, sheetName?: string,
     if (clean === 'CSE' || compact === 'CSEA' || compact === 'CSEB' || clean.includes('COMPUTER SCIENCE')) return 'CS';
     if (compact === 'AIDS' || compact === 'AIANDDS' || clean.includes('ARTIFICIAL') || clean.includes('DATA SCIENCE')) return 'AD';
     if (clean === 'CC' || compact === 'CC' || clean.includes('CYBER')) return 'CY';
-    if (clean === 'EE' || clean.includes('ELECTRICAL')) return 'EEE';
-    if (clean === 'EC' || clean.includes('ELECTRONICS') || clean.includes('COMMUNICATION')) return 'ECE';
     if (compact === 'MCTR' || clean.includes('MECHATRONICS')) return 'MC';
     if (clean.includes('MECHANICAL')) return 'ME';
     if (clean.includes('CIVIL')) return 'CE';
@@ -776,9 +774,24 @@ export function validateAndBuildPreview(
       continue;
     }
 
-    // Excel has no explicit Register Number column -> attempt exact name match against PDF-ingested students
+    // Excel has no explicit Register Number column -> attempt exact name match ONLY within compatible branch & batch
     const targetNormName = normalizeName(studentName);
-    const exactMatches = existingStudents.filter((s) => normalizeName(s.name) === targetNormName);
+    const exactMatchesAll = existingStudents.filter((s) => normalizeName(s.name) === targetNormName);
+    const rowBatchNorm = normalizeFullBatchName(batchName);
+    const exactMatches = exactMatchesAll.filter((s) => {
+      const stuBatchNorm = normalizeFullBatchName(s.batchName);
+      const batchOk =
+        rowBatchNorm === 'Unassigned' ||
+        stuBatchNorm === 'Unassigned' ||
+        rowBatchNorm === stuBatchNorm;
+      const branchOk =
+        branchCode === 'UNASSIGNED' ||
+        s.branchCode === 'UNASSIGNED' ||
+        branchCode === s.branchCode;
+      const sLateral = Boolean(s.admissionType === 'lateral_entry' || /^LNIE/i.test(s.registerNumber));
+      const lateralOk = !admMeta || admMeta.isLateral === sLateral;
+      return batchOk && branchOk && lateralOk;
+    });
 
     if (exactMatches.length === 1) {
       const target = exactMatches[0];
@@ -826,9 +839,35 @@ export function validateAndBuildPreview(
       continue;
     }
 
+    if (exactMatches.length === 0 && exactMatchesAll.length > 0) {
+      rows.push({
+        sheetName,
+        rowNumber,
+        admissionNumber: admNo,
+        studentName,
+        registerNumber: '',
+        branchCode,
+        batchName,
+        status: 'review',
+        reviewType: 'conflict',
+        reviewAction: 'create',
+        reason: `Name "${studentName}" matches student(s) in a different batch/branch (${exactMatchesAll.map((c) => `${c.registerNumber} ${c.batchName}`).join(', ')}) — review before linking`,
+        errors: [],
+        ambiguousCandidates: exactMatchesAll.map((c) => ({
+          id: c.id,
+          name: c.name,
+          registerNumber: c.registerNumber,
+          admissionNumber: c.admissionNumber,
+          branchCode: c.branchCode,
+          batchName: c.batchName,
+        })),
+      });
+      continue;
+    }
+
     if (exactMatches.length > 1) {
       const branchBatchMatches = exactMatches.filter(
-        (c) => c.branchCode === branchCode && c.batchName === batchName && !c.admissionNumber
+        (c) => c.branchCode === branchCode && normalizeFullBatchName(c.batchName) === rowBatchNorm && !c.admissionNumber
       );
       if (branchBatchMatches.length === 1) {
         const target = branchBatchMatches[0];

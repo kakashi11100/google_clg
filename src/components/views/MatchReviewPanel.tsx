@@ -10,6 +10,7 @@ import {
   ExistingPendingMatchProposal,
 } from '../../services/db';
 import { PdfReviewItem, StudentBranchCode } from '../../types';
+import { formatSemesterLabel } from '../../services/semesterParser';
 import {
   Link2,
   UserPlus,
@@ -284,9 +285,13 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
               const best = prop.bestMatch;
               const pickQuery = (pendingManualSearchMap[stu.id] || '').trim().toLowerCase();
 
-              // Prioritize same branch & filter by search if typed
+              // Prioritize ranked match candidates first, then same branch & unlinked PDF students
+              const candidateIdOrder = new Map<string, number>();
+              prop.candidates.forEach((c, idx) => candidateIdOrder.set(c.pdfStudentId, idx));
+
               const pool = unlinkedPdfStudents
                 .filter((u) => {
+                  if (candidateIdOrder.has(u.id)) return true;
                   if (!pickQuery) {
                     return stu.branchCode === 'UNASSIGNED' || u.branchCode === stu.branchCode || u.branchCode === 'UNASSIGNED';
                   }
@@ -296,9 +301,22 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                     u.branchCode.toLowerCase().includes(pickQuery)
                   );
                 })
+                .sort((a, b) => {
+                  const aIdx = candidateIdOrder.get(a.id);
+                  const bIdx = candidateIdOrder.get(b.id);
+                  if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+                  if (aIdx !== undefined) return -1;
+                  if (bIdx !== undefined) return 1;
+                  return a.registerNumber.localeCompare(b.registerNumber);
+                })
                 .slice(0, 60);
 
-              const selectedPickId = pendingManualPickMap[stu.id] || best?.pdfStudentId || pool[0]?.id || '';
+              const selectedPickId =
+                pendingManualPickMap[stu.id] ||
+                best?.pdfStudentId ||
+                prop.candidates[0]?.pdfStudentId ||
+                pool[0]?.id ||
+                '';
 
               return (
                 <div
@@ -365,9 +383,23 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                         </button>
                       </div>
                     ) : (
-                      <div className="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30 flex items-center gap-2 text-amber-800 dark:text-amber-200 font-semibold text-[11px]">
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Needs manual review — no clear match</span>
+                      <div className="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30 space-y-1.5 text-amber-800 dark:text-amber-200 text-[11px]">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>Needs manual review — select from ranked candidates or pick below</span>
+                        </div>
+                        {prop.candidates.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {prop.candidates.slice(0, 5).map((c) => (
+                              <span
+                                key={c.pdfStudentId}
+                                className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[10px] font-mono text-slate-800 dark:text-slate-200"
+                              >
+                                {c.registerNumber} ({c.name}) · {c.confidencePct}% · {c.reason}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -478,7 +510,7 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                       <span className="font-semibold text-slate-900 dark:text-slate-100">
                         {item.sourceFileName}
                       </span>
-                      <span className="text-slate-400">· S{item.semester} · {item.examMonthYear}</span>
+                      <span className="text-slate-400">· {formatSemesterLabel(item.semester)} · {item.examMonthYear}</span>
                     </div>
                     <button
                       type="button"
@@ -655,7 +687,7 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                           >
                             {BRANCH_DISPLAY_ORDER.map((b) => (
                               <option key={b.code} value={b.code}>
-                                {b.code}
+                                {b.label} ({b.code})
                               </option>
                             ))}
                             <option value="UNASSIGNED">UNASSIGNED</option>

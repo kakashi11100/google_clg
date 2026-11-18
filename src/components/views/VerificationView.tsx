@@ -4,13 +4,13 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { dbService } from '../../services/db';
+import { dbService, isPlaceholderStudentName, formatReportStudentName } from '../../services/db';
 import { MatchReviewPanel } from './MatchReviewPanel';
 import { DiagnosticCleanupPanel } from './DiagnosticCleanupPanel';
 import { Search, CheckCircle2, RefreshCw } from 'lucide-react';
 
 type VerificationTab = 'review' | 'diagnostic' | 'completeness';
-type IssueFilter = 'all' | 'pending-reg' | 'missing-adm' | 'no-attempts';
+type IssueFilter = 'all' | 'pending-reg' | 'named-missing-adm' | 'missing-adm' | 'no-attempts';
 
 interface VerificationViewProps {
   onNavigateToIngestion?: (target?: { batchName?: string; branchCode?: string }) => void;
@@ -50,18 +50,22 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
     .map((student) => {
       const pendingReg = student.registerNumber.startsWith('PENDING-');
       const missingAdm = !student.admissionNumber || student.admissionNumber.trim() === '';
+      const isNamed = Boolean(student.name?.trim()) && !isPlaceholderStudentName(student.name);
+      const namedMissingAdm = isNamed && missingAdm;
       const attemptCount = attemptCountByStudent.get(student.id) || 0;
       const noAttempts = attemptCount === 0;
 
       const issues: string[] = [];
       if (pendingReg) issues.push('Pending Register No');
-      if (missingAdm) issues.push('Missing Admission No');
+      if (namedMissingAdm) issues.push('Named · Missing Adm No');
+      else if (missingAdm) issues.push('Missing Adm No');
       if (noAttempts) issues.push('No Exam Results');
 
       return {
         student,
         pendingReg,
         missingAdm,
+        namedMissingAdm,
         noAttempts,
         attemptCount,
         issues,
@@ -71,6 +75,7 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
 
   const filteredRows = rowsWithIssues.filter((item) => {
     if (filter === 'pending-reg' && !item.pendingReg) return false;
+    if (filter === 'named-missing-adm' && !item.namedMissingAdm) return false;
     if (filter === 'missing-adm' && !item.missingAdm) return false;
     if (filter === 'no-attempts' && !item.noAttempts) return false;
 
@@ -114,6 +119,7 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
   const counts = {
     all: rowsWithIssues.length,
     pendingReg: rowsWithIssues.filter((r) => r.pendingReg).length,
+    namedMissingAdm: rowsWithIssues.filter((r) => r.namedMissingAdm).length,
     missingAdm: rowsWithIssues.filter((r) => r.missingAdm).length,
     noAttempts: rowsWithIssues.filter((r) => r.noAttempts).length,
   };
@@ -214,6 +220,16 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                 Pending Reg No ({counts.pendingReg})
               </button>
               <button
+                onClick={() => setFilter('named-missing-adm')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  filter === 'named-missing-adm'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                Named Missing Adm No ({counts.namedMissingAdm})
+              </button>
+              <button
                 onClick={() => setFilter('missing-adm')}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   filter === 'missing-adm'
@@ -221,7 +237,7 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                Missing Adm No ({counts.missingAdm})
+                All Missing Adm No ({counts.missingAdm})
               </button>
               <button
                 onClick={() => setFilter('no-attempts')}
@@ -247,6 +263,12 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
             </div>
           </div>
 
+          {filter === 'named-missing-adm' && (
+            <div className="px-3.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+              Showing students who already have real names &amp; register numbers from PDFs but no Admission No. Adding Admission Nos here is optional (leave batches like Mechanical 2022-26 as-is if not needed).
+            </div>
+          )}
+
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
@@ -271,7 +293,7 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                     filteredRows.map(({ student, pendingReg, missingAdm, attemptCount, issues }) => (
                       <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                          {student.name}
+                          {formatReportStudentName(student)}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px]">
                           {student.branchCode} · {student.batchName}

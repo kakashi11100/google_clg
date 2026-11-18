@@ -5,7 +5,8 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { dbService, BatchCommitOp } from '../../services/db';
-import { GradeLetter, UserRole, KTU_SCHEME_2019 } from '../../types';
+import { GradeLetter, UserRole, KTU_SCHEME_2019, SemesterValue } from '../../types';
+import { formatSemesterLabel, semesterSortKey } from '../../services/semesterParser';
 import { SpreadsheetGrid, SpreadsheetColumn } from '../grid/SpreadsheetGrid';
 import { normalizeGradeInput, validateTableCell } from '../grid/gridValidation';
 import { Plus, Save, RotateCcw, Undo2, Redo2, Search } from 'lucide-react';
@@ -24,7 +25,7 @@ interface SheetAttemptDraft extends Record<string, unknown> {
   subjectCode: string;
   courseName: string;
   credits: number;
-  semester: number;
+  semester: SemesterValue;
   academicYear: string;
   examMonthYear: string;
   attemptType: 'regular' | 'supplementary' | 'revaluation';
@@ -84,7 +85,7 @@ export const StudentResultsSheetView: React.FC<StudentResultsSheetViewProps> = (
       return dbService
         .getAttempts()
         .filter((a) => a.studentId === studentId)
-        .sort((a, b) => a.semester - b.semester || a.subjectCode.localeCompare(b.subjectCode))
+        .sort((a, b) => semesterSortKey(a.semester) - semesterSortKey(b.semester) || a.subjectCode.localeCompare(b.subjectCode))
         .map((a) => {
           const subj = subjectMap.get(a.subjectCode);
           return {
@@ -455,7 +456,7 @@ export const StudentResultsSheetView: React.FC<StudentResultsSheetViewProps> = (
         editable: true,
         inputType: 'select',
         getOptions: () => [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: String(n), label: `S${n}` })),
-        formatDisplay: (r) => `S${r.semester}`,
+        formatDisplay: (r) => formatSemesterLabel(r.semester),
       },
       {
         key: 'subjectCode',

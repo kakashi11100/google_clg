@@ -4,10 +4,10 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 import openpyxl
 
-REG_NO_REGEX = re.compile(r"^NIE\d{2}[A-Z]{2}\d{3}$")
-SHORT_ROLL_REGEX = re.compile(r"^(\d{2})([A-Z]{2})\d{3}$")
+REG_NO_REGEX = re.compile(r"^L?NIE\d{2}[A-Z]{2,3}\d{1,4}$")
+SHORT_ROLL_REGEX = re.compile(r"^(\d{2})L?([A-Z]{2,6})\d{1,4}$")
 
-VALID_BRANCH_CODES = {"AD", "CE", "CS", "CY", "EEE", "ECE", "MC", "ME"}
+VALID_BRANCH_CODES = {"AD", "CE", "CS", "CY", "MC", "ME"}
 
 ADM_HEADER_ALIASES = {
     "admissionnumber",
@@ -74,25 +74,42 @@ def _match_branch_string(val: str) -> Optional[str]:
     clean = str(val or "").strip().upper()
     if not clean:
         return None
+    if clean in {"CC", "CY", "CSCY"} or "CYBER" in clean or re.search(r"\b(?:CY|CC|CSCY)\b", clean):
+        return "CY"
     if clean in VALID_BRANCH_CODES:
         return clean
-    if clean == "CSE" or "COMPUTER SCIENCE" in clean:
-        return "CS"
-    if clean in {"AI&DS", "AIDS"} or "ARTIFICIAL" in clean or "DATA SCIENCE" in clean:
+    if clean in {"AI&DS", "AIDS"} or "ARTIFICIAL" in clean or "DATA SCIENCE" in clean or re.search(r"\bAD\b", clean):
         return "AD"
-    if clean == "CC" or "CYBER" in clean:
-        return "CY"
-    if clean == "EE" or "ELECTRICAL" in clean:
-        return "EEE"
-    if clean == "EC" or "ELECTRONICS" in clean or "COMMUNICATION" in clean:
-        return "ECE"
-    if "CIVIL" in clean:
-        return "CE"
-    if "MECHATRONICS" in clean:
+    if "MECHATRONICS" in clean or re.search(r"\b(?:MC|MCTR)\b", clean):
         return "MC"
-    if "MECHANICAL" in clean:
+    if "MECHANICAL" in clean or re.search(r"\b(?:ME|MECH)\b", clean):
         return "ME"
+    if "CIVIL" in clean or re.search(r"\bCE\b", clean):
+        return "CE"
+    if clean in {"CSE", "CSEA", "CSEB"} or "COMPUTER SCIENCE" in clean or re.search(r"\bCSE?\b", clean):
+        return "CS"
     return None
+
+
+def _extract_reg_branch_token(reg_no: str) -> Optional[str]:
+    clean = re.sub(r"\s+", "", str(reg_no or "").strip().upper())
+    m = re.match(r"^L?NIE\d{2}([A-Z]{2,3})\d{1,4}$", clean)
+    if not m:
+        return None
+    return _match_branch_string(m.group(1))
+
+
+def normalize_branch_code(raw_branch: str = "", reg_no: str = "") -> Optional[str]:
+    from_reg = _extract_reg_branch_token(reg_no)
+    clean_raw = str(raw_branch or "").strip().upper()
+    mapped_raw = _match_branch_string(clean_raw)
+    if mapped_raw == "CY" or clean_raw == "CC":
+        return "CY"
+    if from_reg == "CY" and (not clean_raw or clean_raw in {"UNASSIGNED", "CC", "CY"}):
+        return "CY"
+    if not clean_raw or clean_raw == "UNASSIGNED":
+        return from_reg
+    return mapped_raw or (clean_raw if clean_raw in VALID_BRANCH_CODES else from_reg)
 
 
 def infer_branch_code(
@@ -106,10 +123,9 @@ def infer_branch_code(
         if from_col:
             return from_col
 
-    if reg_no and REG_NO_REGEX.match(reg_no):
-        from_reg = _match_branch_string(reg_no[5:7])
-        if from_reg:
-            return from_reg
+    from_reg = _extract_reg_branch_token(reg_no)
+    if from_reg:
+        return from_reg
 
     if sheet_name:
         from_sheet = _match_branch_string(sheet_name)
@@ -141,8 +157,10 @@ def infer_batch_name(
             return f"{full_match.group(1)}-{full_match.group(2)}"
         return trimmed
 
-    if reg_no and REG_NO_REGEX.match(reg_no):
-        yy = int(reg_no[3:5])
+    clean_reg = re.sub(r"\s+", "", str(reg_no or "").strip().upper())
+    reg_m = re.match(r"^L?NIE(\d{2})[A-Z]{2,3}\d{1,4}$", clean_reg)
+    if reg_m:
+        yy = int(reg_m.group(1))
         return f"20{yy}-20{yy + 4}"
 
     if adm_or_roll:

@@ -57,6 +57,51 @@ def _today_ddmmyyyy(override_date=None) -> str:
     return datetime.now().strftime("%d/%m/%Y")
 
 
+def _clean_faculty_name(raw_name: str) -> str:
+    s = re.sub(r"\s+", " ", str(raw_name or "")).strip()
+    if not s:
+        return ""
+    qp_match = re.match(r"^.*\bQP\s*Setter\b[\s:\-\|]*", s, flags=re.IGNORECASE)
+    if qp_match:
+        s = s[qp_match.end():].strip()
+    elif re.search(r"\bName\s+of\s+Faculty\b", s, flags=re.IGNORECASE):
+        s = re.sub(r"^.*\bName\s+of\s+Faculty\b[\s:\-\|]*", "", s, flags=re.IGNORECASE).strip()
+    elif re.match(
+        r"^\s*\b(?:Course\s*Name|Course\s*Code|Name\s+and\s+Year\s+of\s+Batch|Contact\s*Number|Email|Main\s*Faculty)\b",
+        s,
+        flags=re.IGNORECASE,
+    ):
+        s = re.sub(
+            r"^\s*(?:\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty)\b[\s:\-\|]*)+",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+    s = re.sub(r"^(?:Yes|No)\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(
+        r"\s+\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty|QP\s*Setter|Page\s*No|Slot)\b.*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\s*\(KTU-F[0-9]+\).*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+.*$", "", s)
+    s = re.sub(r"\s+\b\d{10}\b.*$", "", s)
+    s = re.sub(r"^[\s:\-\|]+|[\s:\-\|]+$", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_faculty_list(raw_assigned: str) -> str:
+    seen = {}
+    for part in str(raw_assigned or "").split(","):
+        cleaned = _clean_faculty_name(part) or part.strip()
+        if cleaned:
+            key = cleaned.lower()
+            if key not in seen:
+                seen[key] = cleaned
+    return ", ".join(sorted(seen.values(), key=lambda x: x.lower()))
+
+
 def _get_row(rows_map: dict, row_idx: int, height: Optional[float] = None) -> dict:
     if row_idx not in rows_map:
         rows_map[row_idx] = {"rowIndex": row_idx, "height": height, "cells": {}}
@@ -164,7 +209,8 @@ def build_template_1_spec(data: dict) -> dict:
     merges.append({"startRow": 2, "startCol": 1, "endRow": 2, "endCol": 14})
 
     teacher_obj = data.get("teacher", {})
-    teacher_name = data.get("teacher_name", teacher_obj.get("name", ""))
+    raw_teacher_name = data.get("teacher_name", teacher_obj.get("name", ""))
+    teacher_name = _clean_faculty_name(raw_teacher_name) or raw_teacher_name
     faculty_id = data.get("ktu_faculty_id", teacher_obj.get("ktuFacultyId", ""))
     disp_teacher = f"{teacher_name} ({faculty_id})" if faculty_id else teacher_name
     dept = data.get("department", teacher_obj.get("departmentCode", ""))
@@ -177,7 +223,19 @@ def build_template_1_spec(data: dict) -> dict:
         {"startRow": 3, "startCol": 10, "endRow": 3, "endCol": 14},
     ])
 
-    _get_row(rows_map, 4, 8)
+    omitted_note = data.get("omittedCourseNote") or data.get("omitted_course_note")
+    if omitted_note:
+        r4 = _get_row(rows_map, 4, 16)
+        r4["cells"][1] = {
+            "value": f"Note: {omitted_note}",
+            "italic": True,
+            "fontSize": 8.5,
+            "align": "left",
+            "valign": "middle",
+        }
+        merges.append({"startRow": 4, "startCol": 1, "endRow": 4, "endCol": 14})
+    else:
+        _get_row(rows_map, 4, 8)
 
     r5 = _get_row(rows_map, 5, 22)
     r6 = _get_row(rows_map, 6, 28)
@@ -211,7 +269,8 @@ def build_template_1_spec(data: dict) -> dict:
     ])
     _set_box_borders(rows_map, 5, 1, 6, 14)
 
-    source_rows = data.get("rows", []) or []
+    raw_rows = data.get("rows", []) or []
+    source_rows = [item for item in raw_rows if int(item.get("registered", 0) or 0) > 0]
     total_rows = max(20, len(source_rows))
     page_breaks: list = []
 
@@ -271,8 +330,21 @@ def build_template_2_spec(data: dict) -> dict:
     r2["cells"][1] = {"value": "RESULT ANALYSIS - Supplementary status", "bold": True, "fontSize": 10.5, "align": "center", "valign": "middle"}
     merges.append({"startRow": 2, "startCol": 1, "endRow": 2, "endCol": 14})
 
-    branch_val = data.get("branch", data.get("branchCode", "All Branches")) or "All Branches"
-    branch_text = "B.Tech All Branches" if branch_val in ("ALL", "All Branches") else f"B.Tech {branch_val}"
+    branch_val = (data.get("branch", data.get("branchCode", "All Branches")) or "All Branches").strip()
+    branch_upper = branch_val.upper()
+    branch_full_labels = {
+        "AD": "Artificial Intelligence & Data Science (AD)",
+        "CE": "Civil Engineering (CE)",
+        "CS": "Computer Science & Engineering (CS)",
+        "CY": "Cyber Security (CY)",
+        "CC": "Cyber Security (CY)",
+        "MC": "Mechatronics Engineering (MC)",
+        "ME": "Mechanical Engineering (ME)",
+    }
+    if branch_upper in ("ALL", "ALL BRANCHES"):
+        branch_text = "B.Tech All Branches"
+    else:
+        branch_text = f"B.Tech {branch_full_labels.get(branch_upper, branch_val)}"
     batch_name = data.get("batch", data.get("batchName", ""))
 
     r3 = _get_row(rows_map, 3, 18)
@@ -581,12 +653,14 @@ def build_template_4_spec(data: dict) -> dict:
                 if m:
                     prog_label = m.group(1).strip()
                     prog_code = m.group(2).strip()
+            if str(prog_code).strip().upper() in {"EEE", "ECE"}:
+                continue
             reg_s8 = st.get("registered_s8", st.get("registeredS8", 0))
             grad_zero = st.get("graduated_zero_supply", st.get("graduatedZeroSupply", 0))
             g_pct = st.get("graduation_percent", st.get("graduationPercent"))
 
             row = _get_row(rows_map, cur_row, 18)
-            row["cells"][1] = {"value": st.get("sl_no", st.get("slNo", sl_no)), "fontSize": 9, "align": "center", "valign": "middle"}
+            row["cells"][1] = {"value": sl_no, "fontSize": 9, "align": "center", "valign": "middle"}
             row["cells"][2] = {"value": _format_long_batch(st.get("batch", b_name)), "fontSize": 9, "align": "center", "valign": "middle"}
             row["cells"][3] = {"value": prog_label, "fontSize": 9, "align": "left", "valign": "middle", "wrapText": True}
             row["cells"][4] = {"value": prog_code, "fontSize": 9, "align": "center", "valign": "middle"}
@@ -726,7 +800,7 @@ def build_template_5_spec(data: dict) -> dict:
             p_app = item.get("pass_wrt_appeared", item.get("passWrtAppeared"))
             row["cells"][2] = {"value": item.get("course_code", item.get("courseCode", "")), "fontSize": 9, "align": "center", "valign": "middle"}
             row["cells"][3] = {"value": item.get("course_title", item.get("courseTitle", "")), "fontSize": 9, "align": "left", "valign": "middle", "wrapText": True}
-            row["cells"][4] = {"value": item.get("faculty_assigned", item.get("facultyAssigned", "")), "fontSize": 9, "align": "left", "valign": "middle", "wrapText": True}
+            row["cells"][4] = {"value": _clean_faculty_list(item.get("faculty_assigned", item.get("facultyAssigned", ""))), "fontSize": 9, "align": "left", "valign": "middle", "wrapText": True}
             row["cells"][5] = {"value": reg, "fontSize": 9, "align": "center", "valign": "middle"}
             row["cells"][6] = {"value": app, "fontSize": 9, "align": "center", "valign": "middle"}
             row["cells"][7] = {"value": item.get("absent", 0), "fontSize": 9, "align": "center", "valign": "middle"}

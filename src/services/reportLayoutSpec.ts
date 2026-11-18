@@ -105,6 +105,33 @@ function getTodayDDMMYYYY(overrideDate?: string): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+function cleanFacultyDisplayName(rawName: string | undefined | null): string {
+  let s = String(rawName || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const qpMatch = s.match(/^.*\bQP\s*Setter\b[\s:\-\|]*/i);
+  if (qpMatch) {
+    s = s.slice(qpMatch[0].length).trim();
+  } else if (/\bName\s+of\s+Faculty\b/i.test(s)) {
+    s = s.replace(/^.*\bName\s+of\s+Faculty\b[\s:\-\|]*/i, '').trim();
+  } else if (/^\s*\b(?:Course\s*Name|Course\s*Code|Name\s+and\s+Year\s+of\s+Batch|Contact\s*Number|Email|Main\s*Faculty)\b/i.test(s)) {
+    s = s
+      .replace(/^\s*(?:\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty)\b[\s:\-\|]*)+/i, '')
+      .trim();
+  }
+  return s
+    .replace(/^(?:Yes|No)\s+/i, '')
+    .replace(
+      /\s+\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty|QP\s*Setter|Page\s*No|Slot)\b.*$/i,
+      ''
+    )
+    .replace(/\s*\(KTU-F[0-9]+\).*$/i, '')
+    .replace(/\s+[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+.*$/i, '')
+    .replace(/\s+\b\d{10}\b.*$/i, '')
+    .replace(/^[\s:\-\|]+|[\s:\-\|]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function setBoxBorders(
   rowsMap: Map<number, SpecRow>,
   startRow: number,
@@ -159,6 +186,9 @@ export interface Template1Input {
     passWrtAppeared?: number;
     remarks?: string;
   }>;
+  omittedNoResultsCount?: number;
+  omittedCourses?: string[];
+  omittedCourseNote?: string;
 }
 
 export function buildTemplate1Spec(data: Template1Input): GridSheetSpec {
@@ -192,9 +222,10 @@ export function buildTemplate1Spec(data: Template1Input): GridSheetSpec {
 
   // Row 3: Metadata
   const r3 = makeRow(3, 20);
+  const cleanedTeacherName = cleanFacultyDisplayName(data.teacher.name) || data.teacher.name;
   const facultyLabel = data.teacher.ktuFacultyId
-    ? `${data.teacher.name} (${data.teacher.ktuFacultyId})`
-    : data.teacher.name;
+    ? `${cleanedTeacherName} (${data.teacher.ktuFacultyId})`
+    : cleanedTeacherName;
   r3.cells[1] = {
     value: `Name of the Faculty: ${facultyLabel}`,
     bold: true,
@@ -214,8 +245,21 @@ export function buildTemplate1Spec(data: Template1Input): GridSheetSpec {
   merges.push({ startRow: 3, startCol: 10, endRow: 3, endCol: 14 });
   rowsMap.set(3, r3);
 
-  // Row 4: Spacer
-  rowsMap.set(4, makeRow(4, 8));
+  // Row 4: Spacer (or brief non-intrusive omission note for allocations without results)
+  if (data.omittedCourseNote) {
+    const r4 = makeRow(4, 16);
+    r4.cells[1] = {
+      value: `Note: ${data.omittedCourseNote}`,
+      italic: true,
+      fontSize: 8.5,
+      align: 'left',
+      valign: 'middle',
+    };
+    rowsMap.set(4, r4);
+    merges.push({ startRow: 4, startCol: 1, endRow: 4, endCol: 14 });
+  } else {
+    rowsMap.set(4, makeRow(4, 8));
+  }
 
   // Rows 5-6: Table Headers
   const r5 = makeRow(5, 22);
@@ -365,12 +409,20 @@ export function buildTemplate2Spec(data: Template2Input): GridSheetSpec {
   rowsMap.set(2, r2);
   merges.push({ startRow: 2, startCol: 1, endRow: 2, endCol: 14 });
 
-  // Row 3: Program left, Batch right
+  const BRANCH_FULL_LABELS: Record<string, string> = {
+    AD: 'Artificial Intelligence & Data Science (AD)',
+    CE: 'Civil Engineering (CE)',
+    CS: 'Computer Science (CS)',
+    CY: 'Cyber Security (CY)',
+    MC: 'Mechatronics Engineering (MC)',
+    ME: 'Mechanical Engineering (ME)',
+  };
   const r3 = makeRow(3, 18);
+  const rawBranchCode = String(data.branchCode || '').trim().toUpperCase();
   const branchText =
-    !data.branchCode || data.branchCode === 'ALL'
+    !rawBranchCode || rawBranchCode === 'ALL'
       ? 'B.Tech All Branches'
-      : `B.Tech ${data.branchCode}`;
+      : `B.Tech ${BRANCH_FULL_LABELS[rawBranchCode] || rawBranchCode}`;
   r3.cells[1] = {
     value: `Program: ${branchText}`,
     bold: true,
@@ -842,9 +894,12 @@ export function buildTemplate4Spec(data: Template4Input): GridSheetSpec {
           progCode = m[2].trim();
         }
       }
+      if (progCode.toUpperCase() === 'EEE' || progCode.toUpperCase() === 'ECE') {
+        return;
+      }
 
       const row = makeRow(curRow, 18);
-      row.cells[1] = { value: st.slNo ?? slNo, fontSize: 9, align: 'center', valign: 'middle' };
+      row.cells[1] = { value: slNo, fontSize: 9, align: 'center', valign: 'middle' };
       row.cells[2] = { value: formatLongBatch(st.batch || bName), fontSize: 9, align: 'center', valign: 'middle' };
       row.cells[3] = { value: progLabel, fontSize: 9, align: 'left', valign: 'middle', wrapText: true };
       row.cells[4] = { value: progCode, fontSize: 9, align: 'center', valign: 'middle' };
@@ -1048,9 +1103,16 @@ export function buildTemplate5Spec(data: Template5Input): GridSheetSpec {
     const cRow = sourceCourses[i];
     row.cells[1] = { value: i + 1, fontSize: 9, align: 'center', valign: 'middle' };
     if (cRow) {
+      const cleanedFaculty = String(cRow.facultyAssigned || '')
+        .split(',')
+        .map((part) => cleanFacultyDisplayName(part) || part.trim())
+        .filter(Boolean)
+        .filter((v, idx, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === idx)
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+        .join(', ');
       row.cells[2] = { value: cRow.courseCode || '', fontSize: 9, align: 'center', valign: 'middle' };
       row.cells[3] = { value: cRow.courseTitle || '', fontSize: 9, align: 'left', valign: 'middle', wrapText: true };
-      row.cells[4] = { value: cRow.facultyAssigned || '', fontSize: 9, align: 'left', valign: 'middle', wrapText: true };
+      row.cells[4] = { value: cleanedFaculty, fontSize: 9, align: 'left', valign: 'middle', wrapText: true };
       row.cells[5] = { value: cRow.registered, fontSize: 9, align: 'center', valign: 'middle' };
       row.cells[6] = { value: cRow.appeared, fontSize: 9, align: 'center', valign: 'middle' };
       row.cells[7] = { value: cRow.absent, fontSize: 9, align: 'center', valign: 'middle' };

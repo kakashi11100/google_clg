@@ -77,6 +77,11 @@ export default function App() {
     setPendingNav(null);
   };
 
+  const teacherMigrationNotice = dbService.getTeacherMigrationNotice();
+  const cyberMigrationNotice = dbService.getCyberMigrationNotice();
+  const xlsxStatusMigrationNotice = dbService.getXlsxStatusMigrationNotice();
+  const dataAuditNotice = dbService.getDataAuditMigrationNotice();
+
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans">
       <Header
@@ -106,6 +111,126 @@ export default function App() {
                 : 'max-w-7xl mx-auto'
             }
           >
+            {teacherMigrationNotice && (
+              <div className="mb-4 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start justify-between gap-3 text-xs shadow-xs">
+                <div className="space-y-1">
+                  <p className="font-bold">
+                    Teacher names cleaned: {teacherMigrationNotice.fixedCount} fixed, {teacherMigrationNotice.mergedCount} merged
+                  </p>
+                  {teacherMigrationNotice.samples.length > 0 && (
+                    <p className="text-emerald-800 dark:text-emerald-300">
+                      Sample faculty: {teacherMigrationNotice.samples.join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dbService.dismissTeacherMigrationNotice()}
+                  aria-label="Dismiss teacher cleanup notice"
+                  className="px-2 py-0.5 text-xs font-semibold rounded border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {cyberMigrationNotice && (
+              <div className="mb-4 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start justify-between gap-3 text-xs shadow-xs">
+                <div className="space-y-1">
+                  <p className="font-bold">
+                    Cyber Security fixed: {cyberMigrationNotice.movedCount} student{cyberMigrationNotice.movedCount === 1 ? '' : 's'} moved from CC to CY
+                  </p>
+                  <p className="text-emerald-800 dark:text-emerald-300">
+                    CC: {cyberMigrationNotice.beforeCounts.cc} → {cyberMigrationNotice.afterCounts.cc} · CY: {cyberMigrationNotice.beforeCounts.cy} → {cyberMigrationNotice.afterCounts.cy} · Unassigned: {cyberMigrationNotice.beforeCounts.unassigned} → {cyberMigrationNotice.afterCounts.unassigned}
+                    {cyberMigrationNotice.movedRegisterNumbers.length > 0 &&
+                      ` (${cyberMigrationNotice.movedRegisterNumbers.slice(0, 12).join(', ')}${cyberMigrationNotice.movedRegisterNumbers.length > 12 ? ` +${cyberMigrationNotice.movedRegisterNumbers.length - 12} more` : ''})`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dbService.dismissCyberMigrationNotice()}
+                  aria-label="Dismiss Cyber Security migration notice"
+                  className="px-2 py-0.5 text-xs font-semibold rounded border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {xlsxStatusMigrationNotice && (
+              <div className="mb-4 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start justify-between gap-3 text-xs shadow-xs">
+                <div className="space-y-1">
+                  <p className="font-bold">
+                    Excel student list restored to Active: {xlsxStatusMigrationNotice.restoredCount} student{xlsxStatusMigrationNotice.restoredCount === 1 ? '' : 's'} ({xlsxStatusMigrationNotice.batches.join(', ')})
+                  </p>
+                  <p className="text-emerald-800 dark:text-emerald-300">
+                    Only students uploaded via .xlsx file were moved back to Active (original batch labels kept for Templates 2–5). PDF-only passed-out students remain Graduated.
+                    {xlsxStatusMigrationNotice.sampleNames.length > 0 &&
+                      ` Samples: ${xlsxStatusMigrationNotice.sampleNames.join(' · ')}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dbService.dismissXlsxStatusMigrationNotice()}
+                  aria-label="Dismiss Excel student status migration notice"
+                  className="px-2 py-0.5 text-xs font-semibold rounded border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {dataAuditNotice && (
+              <div className="mb-4 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start justify-between gap-3 text-xs shadow-xs">
+                <div className="space-y-1">
+                  <p className="font-bold">
+                    Data audit cleanup completed (backup saved: {dataAuditNotice.backupFile})
+                  </p>
+                  <p className="text-emerald-800 dark:text-emerald-300">
+                    Names cleaned: {dataAuditNotice.cleanedNamesCount} · Subjects updated: {dataAuditNotice.fixedSubjectsCount} ({dataAuditNotice.commonSubjectsCount} COMMON) · Attempt sems fixed: {dataAuditNotice.fixedAttemptsSemCount} (unresolved Unknown: {dataAuditNotice.unresolvedSupplementaryCount}) · Attempt AYs fixed: {dataAuditNotice.fixedAttemptsAyCount} · Grade points synced: {dataAuditNotice.fixedGradePointsCount} · Alloc AYs fixed: {dataAuditNotice.fixedAllocationsAyCount} · Teacher depts derived: {dataAuditNotice.fixedTeacherDeptCount}
+                    {dataAuditNotice.removedJunkCourses.length > 0 &&
+                      ` · Invalid course codes purged: ${dataAuditNotice.removedJunkCourses.join(', ')}`}
+                    {dataAuditNotice.lateralPlaceholderCount > 0 &&
+                      ` · Lateral placeholders queued in Match Review: ${dataAuditNotice.lateralPlaceholderCount}`}
+                  </p>
+                  {dataAuditNotice.beforeStats && dataAuditNotice.afterStats && (
+                    <p className="text-emerald-800 dark:text-emerald-300 font-mono text-[11px]">
+                      Before → After: T3 2025-26 S7/S8 reg {dataAuditNotice.beforeStats.t3S7S8RegCount} → {dataAuditNotice.afterStats.t3S7S8RegCount} · T4 2022-26 S8 reg {dataAuditNotice.beforeStats.t4S8RegCount} → {dataAuditNotice.afterStats.t4S8RegCount} · T2 Supp (S1:{dataAuditNotice.beforeStats.t2SuppBySem[1] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[1] || 0}, S2:{dataAuditNotice.beforeStats.t2SuppBySem[2] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[2] || 0}, S3–S8:{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.beforeStats?.t2SuppBySem[k]||0),0)}→{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.afterStats?.t2SuppBySem[k]||0),0)}) · Subjects at S1: {dataAuditNotice.beforeStats.subjectsAtS1Count} → {dataAuditNotice.afterStats.subjectsAtS1Count}
+                    </p>
+                  )}
+                  {dataAuditNotice.cleanedNameSamples.length > 0 && (
+                    <p className="text-emerald-800 dark:text-emerald-300">
+                      Sample names:{' '}
+                      {dataAuditNotice.cleanedNameSamples
+                        .slice(0, 4)
+                        .map((s) => `${s.registerNumber}: "${s.before}" → "${s.after}"`)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {dataAuditNotice.crossBatchEvidence.length > 0 && (
+                    <p className="text-amber-800 dark:text-amber-300 font-medium">
+                      Cross-batch record preserved for review:{' '}
+                      {dataAuditNotice.crossBatchEvidence
+                        .slice(0, 3)
+                        .map(
+                          (ev) =>
+                            `${ev.registerNumber} (${ev.name}, stored batch ${ev.storedBatchName} vs reg batch ${ev.regDerivedBatchName}: ${ev.likelyCause})`
+                        )
+                        .join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dbService.dismissDataAuditMigrationNotice()}
+                  aria-label="Dismiss data audit migration notice"
+                  className="px-2 py-0.5 text-xs font-semibold rounded border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {currentRole === 'principal' && <PrincipalOfficeView />}
 
             {currentRole === 'admin' && activeView === 'ingestion' && (

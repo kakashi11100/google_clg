@@ -35,14 +35,12 @@ async def seed_initial_data():
 
         # 2. Branches
         branches = [
-            Branch(code="ME", name="Mechanical Engineering"),
-            Branch(code="CS", name="Computer Science and Engineering"),
-            Branch(code="CE", name="Civil Engineering"),
             Branch(code="AD", name="Artificial Intelligence & Data Science"),
-            Branch(code="CY", name="Computer Science (Cyber Security)"),
+            Branch(code="CE", name="Civil Engineering"),
+            Branch(code="CS", name="Computer Science"),
+            Branch(code="CY", name="Cyber Security"),
             Branch(code="MC", name="Mechatronics Engineering"),
-            Branch(code="EEE", name="Electrical & Electronics Engineering"),
-            Branch(code="ECE", name="Electronics & Communication Engineering"),
+            Branch(code="ME", name="Mechanical Engineering"),
         ]
         db.add_all(branches)
 

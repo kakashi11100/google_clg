@@ -26,6 +26,7 @@ import {
   StudentStatus,
   PdfReviewItem,
   PdfReviewMatchCandidate,
+  SemesterValue,
 } from '../types';
 import { INITIAL_BATCHES, DEFAULT_CURRENT_BATCHES } from './mockSeedData';
 import {
@@ -38,6 +39,23 @@ import {
   migrateLocalStorageToIndexedDB,
   clearIndexedDB,
 } from './storageEngine';
+import { isNumericSemester, semesterSortKey } from './semesterParser';
+import {
+  KTU_STANDARD_SUBJECT_NAMES,
+  academicYearsEqual,
+  computeAcademicYearForBatchSem,
+  deriveAcademicYearFromExamSession,
+  getValidSemesterPairForCourseCode,
+  inferBranchFromCourseCode,
+  inferSemesterFromCourseCode,
+  isValidKtuCourseCode,
+  normalizeAcademicYearFull,
+  parseNumericSemester,
+  resolveSubjectSemesterAndBranch,
+  stripTrailingGradesFromStudentName,
+} from './ktuCourseUtils';
+import { BRANCH_DISPLAY_ORDER, normalizeCsDivision } from './branchGrouping';
+export { BRANCH_DISPLAY_ORDER };
 
 export type AdminTableName =
   | 'batches'
@@ -157,9 +175,95 @@ export interface LiveDiagnosticReport {
     wrongDepartment: { count: number; samples: DiagnosticTeacherSample[] };
     coursesWithNoTeacher: {
       count: number;
-      samples: Array<{ id: string; code: string; name: string; semester: number; branchCode: string }>;
+      samples: Array<{ id: string; code: string; name: string; semester: SemesterValue; branchCode: string }>;
     };
   };
+  legacyBranchRecords: {
+    students: DiagnosticStudentSample[];
+    subjects: Array<{ id: string; code: string; name: string; semester: SemesterValue; branchCode: string }>;
+    teachers: DiagnosticTeacherSample[];
+  };
+}
+
+export interface TeacherMigrationNotice {
+  fixedCount: number;
+  mergedCount: number;
+  samples: string[];
+  completedAt: string;
+}
+
+export interface CyberMigrationNotice {
+  movedCount: number;
+  fixedRecordsCount: number;
+  mergedCount: number;
+  movedRegisterNumbers: string[];
+  beforeCounts: { cc: number; cy: number; unassigned: number };
+  afterCounts: { cc: number; cy: number; unassigned: number };
+  completedAt: string;
+}
+
+export interface XlsxStatusMigrationNotice {
+  restoredCount: number;
+  batches: string[];
+  sampleNames: string[];
+  completedAt: string;
+}
+
+export interface CrossBatchMismatchEvidence {
+  studentId: string;
+  registerNumber: string;
+  name: string;
+  storedBatchName: string;
+  regDerivedBatchName: string;
+  storedBranchCode: string;
+  regDerivedBranchCode: string;
+  attemptsCount: number;
+  attemptBatches: string[];
+  examSessions: string[];
+  sourceFiles: string[];
+  auditNotes: string[];
+  likelyCause: string;
+}
+
+export interface DataAuditBeforeAfterStats {
+  t3S7S8RegCount: number;
+  t4S8RegCount: number;
+  t2SuppBySem: Record<number, number>;
+  subjectsAtS1Count: number;
+  junkCourseCount: number;
+}
+
+export interface UnresolvedSupplementaryItem {
+  attemptId: string;
+  registerNumber: string;
+  studentName: string;
+  batchName: string;
+  branchCode: string;
+  subjectCode: string;
+  examMonthYear: string;
+  academicYear: string;
+  grade: GradeLetter;
+}
+
+export interface DataAuditMigrationNotice {
+  backupFile: string;
+  cleanedNamesCount: number;
+  cleanedNameSamples: Array<{ registerNumber: string; before: string; after: string }>;
+  fixedSubjectsCount: number;
+  commonSubjectsCount: number;
+  fixedAttemptsSemCount: number;
+  fixedAttemptsAyCount: number;
+  fixedGradePointsCount: number;
+  fixedAllocationsCount: number;
+  fixedAllocationsAyCount: number;
+  fixedTeacherDeptCount: number;
+  removedJunkCourses: string[];
+  unresolvedSupplementaryCount: number;
+  beforeStats?: DataAuditBeforeAfterStats;
+  afterStats?: DataAuditBeforeAfterStats;
+  crossBatchEvidence: CrossBatchMismatchEvidence[];
+  lateralPlaceholderCount: number;
+  completedAt: string;
 }
 
 export interface TeacherCleanupPreviewItem {
@@ -180,7 +284,7 @@ export interface SubjectBackfillPreviewItem {
   currentName: string;
   proposedName: string;
   source: string;
-  semester: number;
+  semester: SemesterValue;
   branchCode: string;
 }
 
@@ -307,17 +411,6 @@ export interface LiveStudentStanding {
   semesters: LiveSemesterStanding[];
 }
 
-export const BRANCH_DISPLAY_ORDER: { code: BranchCode; label: string }[] = [
-  { code: 'AD', label: 'Artificial Intelligence & Data Science' },
-  { code: 'CE', label: 'Civil Engineering' },
-  { code: 'CS', label: 'Computer Science' },
-  { code: 'CY', label: 'Cyber Security' },
-  { code: 'EEE', label: 'Electrical & Electronics Engineering' },
-  { code: 'ECE', label: 'Electronics & Communications Engineering' },
-  { code: 'MC', label: 'Mechatronics Engineering' },
-  { code: 'ME', label: 'Mechanical Engineering' },
-];
-
 export function mapBranchToken(token: string | undefined | null): BranchCode | null {
   const clean = String(token || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!clean) return null;
@@ -325,8 +418,6 @@ export function mapBranchToken(token: string | undefined | null): BranchCode | n
   if (clean === 'CE' || clean === 'CIVIL') return 'CE';
   if (clean === 'CS' || clean === 'CSE' || clean === 'CSEA' || clean === 'CSEB') return 'CS';
   if (clean === 'CY' || clean === 'CC' || clean === 'CYBER' || clean === 'CSCY') return 'CY';
-  if (clean === 'EEE' || clean === 'EE') return 'EEE';
-  if (clean === 'ECE' || clean === 'EC') return 'ECE';
   if (clean === 'MC' || clean === 'MCTR' || clean === 'MECHATRONICS' || clean === 'MT') return 'MC';
   if (clean === 'ME' || clean === 'MECH' || clean === 'MECHANICAL') return 'ME';
   return null;
@@ -334,9 +425,26 @@ export function mapBranchToken(token: string | undefined | null): BranchCode | n
 
 export function detectBranchFromRegNo(regNo: string | undefined | null): BranchCode | null {
   const clean = String(regNo || '').trim().toUpperCase().replace(/\s+/g, '');
-  const match = /^L?NIE\d{2}(AD|CE|CS|CY|CC|EEE|ECE|EE|EC|MC|ME)\d{1,4}$/.exec(clean);
+  const match = /^L?NIE\d{2}(AD|CE|CS|CY|CC|MC|ME)\d{1,4}$/.exec(clean);
   if (!match) return null;
   return mapBranchToken(match[1]);
+}
+
+export function normalizeStoredBranchCode(
+  rawBranch: string | undefined | null,
+  regNo?: string | null
+): StudentBranchCode {
+  const fromReg = detectBranchFromRegNo(regNo);
+  const rawUpper = String(rawBranch || '').trim().toUpperCase();
+  const mappedRaw = mapBranchToken(rawUpper);
+  if (mappedRaw === 'CY' || rawUpper === 'CC') return 'CY';
+  if (fromReg === 'CY' && (!rawUpper || rawUpper === 'UNASSIGNED' || rawUpper === 'CC' || rawUpper === 'CY')) {
+    return 'CY';
+  }
+  if (!rawUpper || rawUpper === 'UNASSIGNED') {
+    return fromReg || 'UNASSIGNED';
+  }
+  return mappedRaw || (rawUpper as StudentBranchCode);
 }
 
 export function detectBatchFromRegNo(regNo: string | undefined | null): string | null {
@@ -453,29 +561,56 @@ export function cleanCorruptedFacultyName(rawName: string | undefined | null): s
   let s = String(rawName || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
 
-  // Strip everything up to and including "QP Setter" (handles Course Book column concatenation)
-  const qpMatch = s.match(/.*?\bQP\s*Setter\b[\s:\-\|]*/i);
+  // 1. Strip everything up to and including "QP Setter" (handles Course Book column concatenation)
+  const qpMatch = s.match(/^.*\bQP\s*Setter\b[\s:\-\|]*/i);
   if (qpMatch) {
     s = s.slice(qpMatch[0].length).trim();
   } else {
-    const headerRegex = /^.*?\b(?:Main\s*Faculty|Name\s+and\s+Year\s+of\s+Batch|Contact\s*Number|Name\s+of\s+Faculty|Course\s*Name|Course\s*Code)\b[\s:\-\|]*/i;
-    if (headerRegex.test(s)) {
-      s = s.replace(headerRegex, '').trim();
+    // Strip leading Course Book headers before the faculty name
+    if (/\bName\s+of\s+Faculty\b/i.test(s)) {
+      s = s.replace(/^.*\bName\s+of\s+Faculty\b[\s:\-\|]*/i, '').trim();
+    } else if (/^.*\b(?:Course\s*Name|Course\s*Code)\b.*\bMain\s*Faculty\b/i.test(s) || /^\s*\bMain\s*Faculty\b/i.test(s)) {
+      s = s.replace(/^.*\bMain\s*Faculty\b[\s:\-\|]*/i, '').trim();
+    } else if (/^\s*\b(?:Course\s*Name|Course\s*Code|Name\s+and\s+Year\s+of\s+Batch|Contact\s*Number|Email)\b/i.test(s)) {
+      s = s
+        .replace(/^\s*(?:\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty)\b[\s:\-\|]*)+/i, '')
+        .trim();
     }
   }
 
-  // Clean trailing Yes/No flags, phone numbers, email addresses, or KTU IDs if accidentally captured
+  // 2. Strip any trailing Course Book headers, Yes/No flags, phone numbers, email addresses, or KTU IDs
   s = s
     .replace(/^(?:Yes|No)\s+/i, '')
+    .replace(
+      /\s+\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty|QP\s*Setter|Page\s*No|Slot)\b.*$/i,
+      ''
+    )
     .replace(/\s*\(KTU-F[0-9]+\).*$/i, '')
     .replace(/\s+[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+.*$/i, '')
     .replace(/\s+\b\d{10}\b.*$/i, '')
-    .replace(/\s+\b(?:Page\s*No|Slot)\b.*$/i, '')
+    .replace(/\b(?:Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty|QP\s*Setter)\b/gi, ' ')
     .replace(/^[\s:\-\|]+|[\s:\-\|]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
   return s;
+}
+
+export function isCorruptedTeacherName(name: string | undefined | null): boolean {
+  const raw = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return false;
+  if (
+    /\b(?:QP\s*Setter|Course\s*Name|Course\s*Code|Name\s+of\s+Faculty|Contact\s*Number|Email|Name\s+and\s+Year\s+of\s+Batch|Main\s*Faculty)\b/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+  if (/\(KTU-F[0-9]+\)/i.test(raw)) return true;
+  if (/[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+/.test(raw)) return true;
+  if (/\b\d{10}\b/.test(raw)) return true;
+  const cleaned = cleanCorruptedFacultyName(raw);
+  return Boolean(cleaned && cleaned !== raw);
 }
 
 export function cleanCourseNameNoise(rawName: string | undefined | null, fallbackCode: string): string {
@@ -489,31 +624,7 @@ export function cleanCourseNameNoise(rawName: string | undefined | null, fallbac
   return s || fallbackCode;
 }
 
-export const KTU_STANDARD_SUBJECT_NAMES: Record<string, string> = {
-  MAT101: 'LINEAR ALGEBRA AND CALCULUS',
-  MAT102: 'VECTOR CALCULUS, DIFFERENTIAL EQUATIONS AND TRANSFORMS',
-  PHT100: 'ENGINEERING PHYSICS A',
-  PHT110: 'ENGINEERING PHYSICS B',
-  CYT100: 'ENGINEERING CHEMISTRY',
-  EST100: 'ENGINEERING MECHANICS',
-  EST110: 'ENGINEERING GRAPHICS',
-  EST120: 'BASICS OF CIVIL & MECHANICAL ENGINEERING',
-  EST130: 'BASICS OF ELECTRICAL & ELECTRONICS ENGINEERING',
-  EST102: 'PROGRAMMING IN C',
-  HUN101: 'LIFE SKILLS',
-  HUN102: 'PROFESSIONAL COMMUNICATION',
-  PHL120: 'ENGINEERING PHYSICS LAB',
-  CYL120: 'ENGINEERING CHEMISTRY LAB',
-  ESL120: 'CIVIL & MECHANICAL WORKSHOP',
-  ESL130: 'ELECTRICAL & ELECTRONICS WORKSHOP',
-  MCN201: 'SUSTAINABLE ENGINEERING',
-  MCN202: 'CONSTITUTION OF INDIA',
-  HUT200: 'PROFESSIONAL ETHICS',
-  HUT300: 'INDUSTRIAL ECONOMICS & FOREIGN TRADE',
-  HUT310: 'MANAGEMENT FOR ENGINEERS',
-  MCN301: 'DISASTER MANAGEMENT',
-  MCN401: 'INDUSTRIAL SAFETY ENGINEERING',
-};
+export { KTU_STANDARD_SUBJECT_NAMES };
 
 export function normalizePersonName(name: string | undefined | null): string {
   const cleaned = String(name || '')
@@ -681,6 +792,14 @@ export function evaluateExcelToPdfStudentMatch(
     pdfBatchNorm === 'Unassigned' ||
     excelBatchNorm === pdfBatchNorm;
 
+  const admYy = admMeta?.yearShort ? parseInt(admMeta.yearShort, 10) : NaN;
+  const regYy = regMeta?.yearShort ? parseInt(regMeta.yearShort, 10) : NaN;
+  const lateralYearMatch =
+    Boolean(admMeta?.isLateral && regMeta?.isLateral) &&
+    !Number.isNaN(admYy) &&
+    !Number.isNaN(regYy) &&
+    (admYy === regYy || admYy === regYy + 1);
+
   const seqMatch = Boolean(
     admMeta?.branchCode &&
       regMeta?.branchCode &&
@@ -688,7 +807,7 @@ export function evaluateExcelToPdfStudentMatch(
       admMeta.seqNum !== null &&
       regMeta.seqNum !== null &&
       admMeta.seqNum === regMeta.seqNum &&
-      (!admMeta.yearShort || !regMeta.yearShort || admMeta.yearShort === regMeta.yearShort) &&
+      (!admMeta.yearShort || !regMeta.yearShort || admMeta.yearShort === regMeta.yearShort || lateralYearMatch) &&
       // Guard against regular #002 colliding with lateral entry #002 unless lateral flag aligns
       admMeta.isLateral === regMeta.isLateral
   );
@@ -780,7 +899,12 @@ export function evaluateExcelToPdfStudentMatch(
 }
 
 export function isPlaceholderStudentName(name: string | undefined | null): boolean {
-  return /^Student\s*\(/i.test(String(name || '').trim());
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return false;
+  return (
+    /^Student\s*(?:\(|L?NIE\d)/i.test(trimmed) ||
+    /^L?NIE\d{2}[A-Z]{2,3}\d{1,4}$/i.test(trimmed.replace(/\s+/g, ''))
+  );
 }
 
 export function formatReportStudentName(student: { name?: string | null; registerNumber: string }): string {
@@ -806,8 +930,16 @@ export function getAffectedTemplatesForTable(table: AdminTableName, fields?: str
 }
 
 const REG_NO_REGEX = /^L?[A-Z]{2,4}\d{2}[A-Z]{2,3}\d{1,4}$/;
-const PENDING_REG_REGEX = /^PENDING-[A-Z0-9\-_]+$/i;
+const PENDING_REG_REGEX = /^PENDING-\S/i;
 const COURSE_CODE_REGEX = /^[A-Z]{3}[0-9]{3}$/;
+const TEACHER_MIGRATION_DONE_KEY = 'KTU_TEACHER_NAME_MIGRATION_V1_DONE';
+const TEACHER_MIGRATION_BACKUP_KEY = 'KTU_TEACHER_MIGRATION_BACKUP_V1';
+const CYBER_MIGRATION_DONE_KEY = 'KTU_CYBER_CC_TO_CY_MIGRATION_V1_DONE';
+const CYBER_MIGRATION_BACKUP_KEY = 'KTU_CYBER_CC_TO_CY_MIGRATION_BACKUP_V1';
+const XLSX_ACTIVE_MIGRATION_DONE_KEY = 'KTU_XLSX_2020_2026_ACTIVE_MIGRATION_V1_DONE';
+const XLSX_ACTIVE_MIGRATION_BACKUP_KEY = 'KTU_XLSX_ACTIVE_MIGRATION_BACKUP_V1';
+const DATA_AUDIT_MIGRATION_DONE_KEY = 'KTU_DATA_AUDIT_MIGRATION_V2_DONE';
+const DATA_AUDIT_MIGRATION_BACKUP_KEY = 'KTU_DATA_AUDIT_MIGRATION_BACKUP_V2';
 
 class ResultDatabaseService {
   private students: Student[] = [];
@@ -826,6 +958,10 @@ class ResultDatabaseService {
   private pdfReviewQueue: PdfReviewItem[] = [];
   private undoStack: DbSnapshot[] = [];
   private redoStack: DbSnapshot[] = [];
+  private teacherMigrationNotice: TeacherMigrationNotice | null = null;
+  private cyberMigrationNotice: CyberMigrationNotice | null = null;
+  private xlsxStatusMigrationNotice: XlsxStatusMigrationNotice | null = null;
+  private dataAuditMigrationNotice: DataAuditMigrationNotice | null = null;
   private listeners: (() => void)[] = [];
 
   constructor() {
@@ -886,11 +1022,12 @@ class ResultDatabaseService {
         this.batches.push(this.cloneData(b));
       }
     });
+    const excelIds = this.getExcelImportedStudentIdSet();
     this.students.forEach((s) => {
       if ((s.status as string) === 'discontinued') {
         s.status = 'inactive';
       } else if (!['active', 'graduated', 'inactive'].includes(s.status)) {
-        s.status = this.inferStudentStatus(s.batchName);
+        s.status = this.inferStudentStatus(s.batchName, s, excelIds);
       }
     });
   }
@@ -906,9 +1043,7 @@ class ResultDatabaseService {
     this.batches = Array.isArray(parsed.batches) && parsed.batches.length > 0
       ? (parsed.batches as Batch[])
       : this.cloneData(INITIAL_BATCHES);
-    this.branches = Array.isArray(parsed.branches) && parsed.branches.length > 0
-      ? (parsed.branches as Branch[])
-      : this.cloneData(BRANCHES_LIST);
+    this.branches = this.cloneData(BRANCHES_LIST);
     this.users = Array.isArray(parsed.users) && parsed.users.length > 0
       ? (parsed.users as ManagedUser[])
       : this.cloneData(INITIAL_USERS);
@@ -954,15 +1089,23 @@ class ResultDatabaseService {
   }
 
   private loadFromStorage() {
-    localStorage.removeItem('KTU_RESULT_DB_V2');
-    const saved = localStorage.getItem(DB_STORAGE_KEY);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        this.applyParsedDbPayload(parsed);
-        return;
-      } catch (e) {
-        console.error('Error loading stored DB, resetting to clean state', e);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('KTU_RESULT_DB_V2');
+      const saved = localStorage.getItem(DB_STORAGE_KEY);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          this.applyParsedDbPayload(parsed);
+          if (localStorage.getItem(STORAGE_MODE_KEY) !== 'indexedDB') {
+            this.runAutomaticTeacherMigrationIfNeeded('load');
+            this.runAutomaticCyberMigrationIfNeeded('load');
+            this.runAutomaticXlsxStudentStatusMigrationIfNeeded('load');
+            this.runAutomaticDataAuditMigrationIfNeeded('load');
+          }
+          return;
+        } catch (e) {
+          console.error('Error loading stored DB, resetting to clean state', e);
+        }
       }
     }
 
@@ -980,7 +1123,7 @@ class ResultDatabaseService {
     this.effectiveCourses = [];
     this.currentBatches = [...DEFAULT_CURRENT_BATCHES];
     this.pdfReviewQueue = [];
-    if (localStorage.getItem(STORAGE_MODE_KEY) !== 'indexedDB') {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_MODE_KEY) !== 'indexedDB') {
       this.saveToStorage();
     }
   }
@@ -994,11 +1137,1471 @@ class ResultDatabaseService {
       try {
         const parsed = JSON.parse(idbData);
         this.applyParsedDbPayload(parsed);
+        this.runAutomaticTeacherMigrationIfNeeded('idb_hydrate');
+        this.runAutomaticCyberMigrationIfNeeded('idb_hydrate');
+        this.runAutomaticXlsxStudentStatusMigrationIfNeeded('idb_hydrate');
+        this.runAutomaticDataAuditMigrationIfNeeded('idb_hydrate');
         this.notify();
       } catch (e) {
         console.error('Failed to hydrate IndexedDB snapshot:', e);
       }
     }
+  }
+
+  public getTeacherMigrationNotice(): TeacherMigrationNotice | null {
+    return this.teacherMigrationNotice;
+  }
+
+  public dismissTeacherMigrationNotice() {
+    this.teacherMigrationNotice = null;
+    this.notify();
+  }
+
+  public getCyberMigrationNotice(): CyberMigrationNotice | null {
+    return this.cyberMigrationNotice;
+  }
+
+  public dismissCyberMigrationNotice() {
+    this.cyberMigrationNotice = null;
+    this.notify();
+  }
+
+  public getXlsxStatusMigrationNotice(): XlsxStatusMigrationNotice | null {
+    return this.xlsxStatusMigrationNotice;
+  }
+
+  public dismissXlsxStatusMigrationNotice() {
+    this.xlsxStatusMigrationNotice = null;
+    this.notify();
+  }
+
+  public getDataAuditMigrationNotice(): DataAuditMigrationNotice | null {
+    return this.dataAuditMigrationNotice;
+  }
+
+  public dismissDataAuditMigrationNotice() {
+    this.dataAuditMigrationNotice = null;
+    this.notify();
+  }
+
+  private getExcelImportedStudentIdSet(): Set<string> {
+    const ids = new Set<string>();
+    for (const log of this.auditLogs) {
+      if (log.field === 'student_list_import' && log.recordId) {
+        ids.add(log.recordId);
+      }
+    }
+    return ids;
+  }
+
+  public isExcelUploadedStudent(
+    student: Pick<Student, 'id' | 'name' | 'registerNumber' | 'admissionNumber'>,
+    excelAuditIdSet?: Set<string>
+  ): boolean {
+    if (!student || isPlaceholderStudentName(student.name)) return false;
+    if (PENDING_REG_REGEX.test(String(student.registerNumber || '').trim())) return true;
+    if (student.admissionNumber && student.admissionNumber.trim() !== '') return true;
+    if (excelAuditIdSet) return excelAuditIdSet.has(student.id);
+    return this.auditLogs.some((log) => log.recordId === student.id && log.field === 'student_list_import');
+  }
+
+  private isWithin2020To2026OrCurrent(batchName: string, currentSet?: Set<string>): boolean {
+    const normalized = normalizeFullBatchName(batchName);
+    if (!normalized || normalized === 'Unassigned') return true;
+    const activeSet = currentSet || new Set(this.currentBatches.map((b) => normalizeFullBatchName(b)));
+    if (activeSet.has(normalized)) return true;
+    const match = /^(\d{4})-(\d{4})$/.exec(normalized);
+    if (!match) return false;
+    const admYr = parseInt(match[1], 10);
+    const gradYr = parseInt(match[2], 10);
+    return admYr >= 2020 && gradYr <= 2026;
+  }
+
+  private runAutomaticXlsxStudentStatusMigrationIfNeeded(
+    trigger: 'load' | 'idb_hydrate' | 'restore'
+  ) {
+    if (this.students.length === 0) return;
+
+    let migrationDone = false;
+    try {
+      migrationDone = localStorage.getItem(XLSX_ACTIVE_MIGRATION_DONE_KEY) === 'true';
+    } catch {
+      migrationDone = false;
+    }
+
+    const excelIds = this.getExcelImportedStudentIdSet();
+    const currentSet = new Set(this.currentBatches.map((b) => normalizeFullBatchName(b)));
+
+    const studentsToRestore = this.students.filter(
+      (s) =>
+        s.status === 'graduated' &&
+        this.isExcelUploadedStudent(s, excelIds) &&
+        this.isWithin2020To2026OrCurrent(s.batchName, currentSet)
+    );
+
+    if (migrationDone && studentsToRestore.length === 0) return;
+
+    if (studentsToRestore.length === 0) {
+      try {
+        localStorage.setItem(XLSX_ACTIVE_MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore storage quota
+      }
+      return;
+    }
+
+    // 1. Save pre-migration snapshot in browser AND download .json backup before modifying statuses
+    try {
+      const preBackupJson = this.exportFullBackupJson();
+      localStorage.setItem(XLSX_ACTIVE_MIGRATION_BACKUP_KEY, preBackupJson);
+    } catch {
+      // ignore if localStorage quota exceeded; file download below still creates backup
+    }
+    const backupFile = this.downloadBackupFile('ktu_pre_xlsx_active_backup');
+
+    // 2. Restore status = 'active' ONLY for .xlsx-uploaded students (keep true batchName untouched)
+    const batchSet = new Set<string>();
+    const sampleNames: string[] = [];
+    studentsToRestore.forEach((s) => {
+      s.status = 'active';
+      const bNorm = normalizeFullBatchName(s.batchName);
+      if (bNorm) batchSet.add(bNorm);
+      if (sampleNames.length < 5 && s.name) {
+        sampleNames.push(`${s.name} (${s.batchName})`);
+      }
+    });
+
+    try {
+      localStorage.setItem(XLSX_ACTIVE_MIGRATION_DONE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+
+    const batches = Array.from(batchSet).sort();
+    this.auditLogs.push({
+      id: 'log_' + Date.now() + '_xlsx_active',
+      userId: 'system_migration',
+      userName: 'Automatic Excel Student Status Migration',
+      action: 'UPDATE',
+      tableName: 'students',
+      recordId: 'xlsx_2020_2026_active_v1',
+      timestamp: new Date().toISOString(),
+      notes: `Auto-migration (${trigger}): Restored status to Active for ${studentsToRestore.length} Excel (.xlsx)-uploaded student(s) in ${batches.join(', ')} while keeping PDF-only passed-out students Graduated and preserving original batches [backup: ${backupFile}]`,
+    });
+
+    this.xlsxStatusMigrationNotice = {
+      restoredCount: studentsToRestore.length,
+      batches,
+      sampleNames,
+      completedAt: new Date().toISOString(),
+    };
+
+    this.saveToStorage();
+  }
+
+  private isCcOrCyberToken(val: unknown): boolean {
+    const raw = String(val || '').trim().toUpperCase();
+    if (!raw) return false;
+    if (raw === 'CC') return true;
+    return mapBranchToken(raw) === 'CY' && raw !== 'CY';
+  }
+
+  private isCyberRegNo(regNo: unknown): boolean {
+    const clean = String(regNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!clean) return false;
+    return detectBranchFromRegNo(clean) === 'CY' || /^L?NIE\d{2}(?:CC|CY)\d{1,4}$/.test(clean);
+  }
+
+  private hasCyberMigrationIssues(): boolean {
+    const hasStudentIssue = this.students.some((s) => {
+      const br = String(s.branchCode || '').trim().toUpperCase();
+      if (this.isCcOrCyberToken(br)) return true;
+      if ((!br || br === 'UNASSIGNED') && this.isCyberRegNo(s.registerNumber)) return true;
+      return false;
+    });
+    if (hasStudentIssue) return true;
+
+    // Duplicate CY/CC student records by registerNumber
+    const cyberRegCounts = new Map<string, number>();
+    for (const s of this.students) {
+      const regUpper = String(s.registerNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!regUpper || PENDING_REG_REGEX.test(regUpper)) continue;
+      if (String(s.branchCode || '').trim().toUpperCase() === 'CY' || this.isCyberRegNo(regUpper)) {
+        cyberRegCounts.set(regUpper, (cyberRegCounts.get(regUpper) || 0) + 1);
+      }
+    }
+    if (Array.from(cyberRegCounts.values()).some((c) => c > 1)) return true;
+
+    if (this.subjects.some((sub) => this.isCcOrCyberToken(sub.branchCode))) return true;
+    if (this.allocations.some((a) => this.isCcOrCyberToken(a.branchCode))) return true;
+    if (this.teachers.some((t) => this.isCcOrCyberToken(t.departmentCode))) return true;
+    if (
+      this.pdfReviewQueue.some(
+        (q) =>
+          this.isCcOrCyberToken(q.detectedBranch) ||
+          ((!q.detectedBranch || q.detectedBranch === 'UNASSIGNED') && this.isCyberRegNo(q.registerNumber)) ||
+          (q.candidates || []).some((c) => this.isCcOrCyberToken(c.branchCode))
+      )
+    ) {
+      return true;
+    }
+    if (
+      this.uploadedFiles.some((f) => {
+        const extra = f as unknown as Record<string, unknown>;
+        return (
+          this.isCcOrCyberToken(extra.branchCode) ||
+          this.isCcOrCyberToken(extra.branch) ||
+          this.isCcOrCyberToken(extra.detectedBranch)
+        );
+      })
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private runAutomaticCyberMigrationIfNeeded(trigger: 'load' | 'idb_hydrate' | 'ingest' | 'restore') {
+    const hasAnyData =
+      this.students.length > 0 ||
+      this.subjects.length > 0 ||
+      this.teachers.length > 0 ||
+      this.allocations.length > 0 ||
+      this.pdfReviewQueue.length > 0;
+    if (!hasAnyData) return;
+
+    let migrationDone = false;
+    try {
+      migrationDone = localStorage.getItem(CYBER_MIGRATION_DONE_KEY) === 'true';
+    } catch {
+      migrationDone = false;
+    }
+
+    const hasIssues = this.hasCyberMigrationIssues();
+    if (migrationDone && !hasIssues) return;
+
+    if (!hasIssues) {
+      try {
+        localStorage.setItem(CYBER_MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore storage quota
+      }
+      return;
+    }
+
+    const countStats = () => {
+      let cc = 0;
+      let cy = 0;
+      let unassigned = 0;
+      this.students.forEach((s) => {
+        const b = String(s.branchCode || '').trim().toUpperCase();
+        if (b === 'CC') cc++;
+        else if (b === 'CY') cy++;
+        else if (!b || b === 'UNASSIGNED') unassigned++;
+      });
+      return { cc, cy, unassigned };
+    };
+
+    const beforeCounts = countStats();
+
+    // 1. Save backup copy in browser AND download .json backup BEFORE modifying anything
+    try {
+      const preBackupJson = this.exportFullBackupJson();
+      localStorage.setItem(CYBER_MIGRATION_BACKUP_KEY, preBackupJson);
+    } catch {
+      // ignore if localStorage quota exceeded; file download below still creates backup
+    }
+    const backupFile = this.downloadBackupFile('ktu_pre_cyber_cc_to_cy_backup');
+
+    let movedCount = 0;
+    let fixedRecordsCount = 0;
+    const movedRegNosSet = new Set<string>();
+    const affectedStudentIds = new Set<string>();
+
+    // 2. Fix students (CC -> CY, or UNASSIGNED with CC/CY regNo -> CY) & re-derive branch/batch/status
+    this.students.forEach((s) => {
+      const curBranchUpper = String(s.branchCode || '').trim().toUpperCase();
+      const cyberByReg = this.isCyberRegNo(s.registerNumber);
+      const needsBranchFix =
+        this.isCcOrCyberToken(curBranchUpper) ||
+        ((!curBranchUpper || curBranchUpper === 'UNASSIGNED') && cyberByReg);
+
+      if (needsBranchFix) {
+        s.branchCode = 'CY';
+        const derivedBatch = detectBatchFromRegNo(s.registerNumber);
+        if (derivedBatch) {
+          s.batchName = derivedBatch;
+          if (!this.batches.some((b) => b.name === derivedBatch)) {
+            const parts = derivedBatch.split('-');
+            const admYr = parseInt(parts[0], 10) || 2023;
+            const gradYr = parseInt(parts[1], 10) || admYr + 4;
+            this.batches.push({
+              id: `batch_${derivedBatch.replace(/[^a-zA-Z0-9]/g, '_')}`,
+              name: derivedBatch,
+              admissionYear: admYr,
+              graduationYear: gradYr,
+              regulationScheme: admYr >= 2024 ? '2024' : admYr >= 2019 ? '2019' : '2015',
+            });
+          }
+        }
+        if (s.status !== 'inactive') {
+          s.status = this.inferStudentStatus(s.batchName, s);
+        }
+        if (String(s.registerNumber || '').trim().toUpperCase().startsWith('L')) {
+          s.admissionType = 'lateral_entry';
+        }
+        movedCount++;
+        fixedRecordsCount++;
+        if (s.registerNumber) movedRegNosSet.add(s.registerNumber);
+        affectedStudentIds.add(s.id);
+      }
+    });
+
+    // 3. Merge duplicate CY/CC student records by registerNumber, preserving ALL results
+    const attemptCountByStu = new Map<string, number>();
+    this.attempts.forEach((a) => {
+      attemptCountByStu.set(a.studentId, (attemptCountByStu.get(a.studentId) || 0) + 1);
+    });
+
+    const cyberGroups = new Map<string, Student[]>();
+    this.students.forEach((s) => {
+      const regUpper = String(s.registerNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!regUpper || PENDING_REG_REGEX.test(regUpper)) return;
+      if (s.branchCode === 'CY' || this.isCyberRegNo(regUpper)) {
+        const list = cyberGroups.get(regUpper) || [];
+        list.push(s);
+        cyberGroups.set(regUpper, list);
+      }
+    });
+
+    const removedStudentIds = new Set<string>();
+    let mergedCount = 0;
+
+    cyberGroups.forEach((members) => {
+      if (members.length <= 1) return;
+      const ranked = [...members].sort((a, b) => {
+        const aRealName = a.name && !isPlaceholderStudentName(a.name) ? 1 : 0;
+        const bRealName = b.name && !isPlaceholderStudentName(b.name) ? 1 : 0;
+        if (aRealName !== bRealName) return bRealName - aRealName;
+        const aHasAdm = a.admissionNumber && a.admissionNumber.trim() ? 1 : 0;
+        const bHasAdm = b.admissionNumber && b.admissionNumber.trim() ? 1 : 0;
+        if (aHasAdm !== bHasAdm) return bHasAdm - aHasAdm;
+        const aAtt = attemptCountByStu.get(a.id) || 0;
+        const bAtt = attemptCountByStu.get(b.id) || 0;
+        if (aAtt !== bAtt) return bAtt - aAtt;
+        const aActive = a.status === 'active' ? 1 : 0;
+        const bActive = b.status === 'active' ? 1 : 0;
+        return bActive - aActive;
+      });
+
+      const keeper = ranked[0];
+      keeper.branchCode = 'CY';
+      const derivedBatch = detectBatchFromRegNo(keeper.registerNumber);
+      if (derivedBatch) keeper.batchName = derivedBatch;
+      if (keeper.status !== 'inactive') {
+        keeper.status = this.inferStudentStatus(keeper.batchName, keeper);
+      }
+
+      const keeperAttemptKeys = new Set(
+        this.attempts
+          .filter((a) => a.studentId === keeper.id)
+          .map((a) => `${a.subjectCode}|${a.semester}|${a.academicYear}|${a.examMonthYear}|${a.attemptType}|${a.grade}`)
+      );
+
+      for (let i = 1; i < ranked.length; i++) {
+        const dup = ranked[i];
+        if ((!keeper.name || isPlaceholderStudentName(keeper.name)) && dup.name && !isPlaceholderStudentName(dup.name)) {
+          keeper.name = dup.name;
+        }
+        if (!keeper.admissionNumber && dup.admissionNumber) {
+          keeper.admissionNumber = dup.admissionNumber;
+        }
+        if (!keeper.division && dup.division) {
+          keeper.division = dup.division;
+        }
+
+        // Re-point every result attempt to keeper (never drop a result)
+        this.attempts.forEach((a) => {
+          if (a.studentId === dup.id) {
+            a.studentId = keeper.id;
+            a.registerNumber = keeper.registerNumber;
+          }
+        });
+
+        // Deduplicate identical attempts on keeper safely
+        const dedupedForKeeper: ResultAttempt[] = [];
+        const seenKeys = new Set<string>();
+        this.attempts.forEach((a) => {
+          if (a.studentId !== keeper.id) {
+            dedupedForKeeper.push(a);
+            return;
+          }
+          const k = `${a.subjectCode}|${a.semester}|${a.academicYear}|${a.examMonthYear}|${a.attemptType}|${a.grade}`;
+          if (!seenKeys.has(k) || !keeperAttemptKeys.has(k)) {
+            seenKeys.add(k);
+            keeperAttemptKeys.add(k);
+            dedupedForKeeper.push(a);
+          }
+        });
+        this.attempts = dedupedForKeeper;
+
+        // Re-point any review queue references
+        this.pdfReviewQueue.forEach((q) => {
+          if (q.resolvedStudentId === dup.id) q.resolvedStudentId = keeper.id;
+          q.candidates?.forEach((c) => {
+            if (c.studentId === dup.id) c.studentId = keeper.id;
+          });
+        });
+
+        // Remove duplicate only after zero attempts remain under dup.id
+        if (!this.attempts.some((a) => a.studentId === dup.id)) {
+          removedStudentIds.add(dup.id);
+          mergedCount++;
+        }
+      }
+      affectedStudentIds.add(keeper.id);
+    });
+
+    if (removedStudentIds.size > 0) {
+      this.students = this.students.filter((s) => !removedStudentIds.has(s.id));
+      this.semesterSummaries = this.semesterSummaries.filter((sum) => !removedStudentIds.has(sum.studentId));
+      this.effectiveCourses = this.effectiveCourses.filter((eff) => !removedStudentIds.has(eff.studentId));
+    }
+
+    affectedStudentIds.forEach((sid) => {
+      if (this.students.some((s) => s.id === sid)) {
+        this.recalculateStudentStanding(sid, true);
+      }
+    });
+
+    // 4. Fix subjects, allocations, teachers, review queue, and uploadedFiles metadata
+    this.subjects.forEach((sub) => {
+      if (this.isCcOrCyberToken(sub.branchCode)) {
+        sub.branchCode = 'CY';
+        fixedRecordsCount++;
+      }
+    });
+
+    this.allocations.forEach((a) => {
+      if (this.isCcOrCyberToken(a.branchCode)) {
+        a.branchCode = 'CY';
+        fixedRecordsCount++;
+      }
+    });
+
+    this.teachers.forEach((t) => {
+      if (this.isCcOrCyberToken(t.departmentCode)) {
+        t.departmentCode = 'CY';
+        fixedRecordsCount++;
+      }
+    });
+
+    this.pdfReviewQueue.forEach((q) => {
+      if (
+        this.isCcOrCyberToken(q.detectedBranch) ||
+        ((!q.detectedBranch || q.detectedBranch === 'UNASSIGNED') && this.isCyberRegNo(q.registerNumber))
+      ) {
+        q.detectedBranch = 'CY';
+        fixedRecordsCount++;
+      }
+      q.candidates?.forEach((c) => {
+        if (this.isCcOrCyberToken(c.branchCode)) {
+          c.branchCode = 'CY';
+          fixedRecordsCount++;
+        }
+      });
+    });
+
+    this.uploadedFiles.forEach((f) => {
+      const extra = f as unknown as Record<string, unknown>;
+      if (this.isCcOrCyberToken(extra.branchCode)) {
+        extra.branchCode = 'CY';
+        fixedRecordsCount++;
+      }
+      if (this.isCcOrCyberToken(extra.branch)) {
+        extra.branch = 'CY';
+        fixedRecordsCount++;
+      }
+      if (this.isCcOrCyberToken(extra.detectedBranch)) {
+        extra.detectedBranch = 'CY';
+        fixedRecordsCount++;
+      }
+    });
+
+    const afterCounts = countStats();
+    const movedRegisterNumbers = Array.from(movedRegNosSet).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
+    try {
+      localStorage.setItem(CYBER_MIGRATION_DONE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+
+    this.auditLogs.push({
+      id: 'log_' + Date.now() + '_cyber_cy',
+      userId: 'system_migration',
+      userName: 'Automatic Cyber Security Migration',
+      action: 'UPDATE',
+      tableName: 'students',
+      recordId: 'cyber_cc_to_cy_v1',
+      timestamp: new Date().toISOString(),
+      notes: `Auto-migration (${trigger}): Cyber Security CC -> CY fixed ${movedCount} student(s), ${fixedRecordsCount} total record(s), merged ${mergedCount} duplicate(s) [CC ${beforeCounts.cc}->${afterCounts.cc}, CY ${beforeCounts.cy}->${afterCounts.cy}, Unassigned ${beforeCounts.unassigned}->${afterCounts.unassigned}] [backup: ${backupFile}]`,
+    });
+
+    this.cyberMigrationNotice = {
+      movedCount,
+      fixedRecordsCount,
+      mergedCount,
+      movedRegisterNumbers,
+      beforeCounts,
+      afterCounts,
+      completedAt: new Date().toISOString(),
+    };
+
+    this.saveToStorage();
+  }
+
+  private runAutomaticTeacherMigrationIfNeeded(trigger: 'load' | 'idb_hydrate' | 'ingest' | 'restore') {
+    if (this.teachers.length === 0) return;
+
+    let migrationDone = false;
+    try {
+      migrationDone = localStorage.getItem(TEACHER_MIGRATION_DONE_KEY) === 'true';
+    } catch {
+      migrationDone = false;
+    }
+
+    const hasCorrupted = this.teachers.some((t) => isCorruptedTeacherName(t.name));
+    if (migrationDone && !hasCorrupted) return;
+
+    // Preview if anything actually needs fixing or merging
+    const hasNameFix = this.teachers.some((t) => {
+      const cleaned = cleanCorruptedFacultyName(t.name);
+      return Boolean(cleaned && cleaned !== t.name);
+    });
+
+    const previewNormGroups = new Map<string, number>();
+    this.teachers.forEach((t) => {
+      const cleaned = cleanCorruptedFacultyName(t.name) || t.name;
+      const norm = normalizePersonName(cleaned);
+      if (norm) previewNormGroups.set(norm, (previewNormGroups.get(norm) || 0) + 1);
+    });
+    const hasDuplicates = Array.from(previewNormGroups.values()).some((c) => c > 1);
+
+    if (!hasNameFix && !hasDuplicates) {
+      try {
+        localStorage.setItem(TEACHER_MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore storage quota issue
+      }
+      return;
+    }
+
+    // 1. Save backup copy in browser AND download .json backup BEFORE modifying anything
+    try {
+      const preBackupJson = this.exportFullBackupJson();
+      localStorage.setItem(TEACHER_MIGRATION_BACKUP_KEY, preBackupJson);
+    } catch {
+      // ignore if localStorage quota exceeded; file download below still creates backup
+    }
+    const backupFile = this.downloadBackupFile('ktu_pre_teacher_migration_backup');
+
+    // 2. Clean every teacher name while preserving KTU IDs
+    let fixedCount = 0;
+    const sampleSet = new Set<string>();
+    this.teachers.forEach((t) => {
+      const cleaned = cleanCorruptedFacultyName(t.name);
+      if (cleaned && cleaned !== t.name) {
+        t.name = cleaned;
+        fixedCount++;
+        if (sampleSet.size < 5) sampleSet.add(cleaned);
+      }
+    });
+
+    // 3. Merge duplicate teachers (ignoring Mr, Ms, Mrs, Dr, Prof, dots, extra spaces)
+    const allocCountByTeacher = new Map<string, number>();
+    this.allocations.forEach((a) => {
+      allocCountByTeacher.set(a.teacherId, (allocCountByTeacher.get(a.teacherId) || 0) + 1);
+    });
+
+    const groups = new Map<string, Teacher[]>();
+    this.teachers.forEach((t) => {
+      const norm = normalizePersonName(t.name);
+      if (!norm) return;
+      const list = groups.get(norm) || [];
+      list.push(t);
+      groups.set(norm, list);
+    });
+
+    const removedTeacherIds = new Set<string>();
+    let mergedCount = 0;
+
+    groups.forEach((members) => {
+      if (members.length <= 1) return;
+      const ranked = [...members].sort((a, b) => {
+        const aRealKtu = a.ktuFacultyId && !a.ktuFacultyId.startsWith('NO-ID') ? 1 : 0;
+        const bRealKtu = b.ktuFacultyId && !b.ktuFacultyId.startsWith('NO-ID') ? 1 : 0;
+        if (aRealKtu !== bRealKtu) return bRealKtu - aRealKtu;
+        const aAlloc = allocCountByTeacher.get(a.id) || 0;
+        const bAlloc = allocCountByTeacher.get(b.id) || 0;
+        if (aAlloc !== bAlloc) return bAlloc - aAlloc;
+        const aMeta = (a.email ? 1 : 0) + (a.contactNumber ? 1 : 0);
+        const bMeta = (b.email ? 1 : 0) + (b.contactNumber ? 1 : 0);
+        return bMeta - aMeta;
+      });
+
+      const keeper = ranked[0];
+      if (sampleSet.size < 5) sampleSet.add(keeper.name);
+
+      for (let i = 1; i < ranked.length; i++) {
+        const dup = ranked[i];
+        if (
+          (!keeper.ktuFacultyId || keeper.ktuFacultyId.startsWith('NO-ID')) &&
+          dup.ktuFacultyId &&
+          !dup.ktuFacultyId.startsWith('NO-ID')
+        ) {
+          keeper.ktuFacultyId = dup.ktuFacultyId;
+        }
+        if (!keeper.email && dup.email) keeper.email = dup.email;
+        if (!keeper.contactNumber && dup.contactNumber) keeper.contactNumber = dup.contactNumber;
+        if (
+          (!keeper.departmentCode || keeper.departmentCode === 'UNASSIGNED') &&
+          dup.departmentCode &&
+          dup.departmentCode !== 'UNASSIGNED'
+        ) {
+          keeper.departmentCode = dup.departmentCode;
+        }
+
+        this.allocations.forEach((a) => {
+          if (a.teacherId === dup.id) a.teacherId = keeper.id;
+        });
+        removedTeacherIds.add(dup.id);
+        mergedCount++;
+      }
+    });
+
+    if (removedTeacherIds.size > 0) {
+      this.teachers = this.teachers.filter((t) => !removedTeacherIds.has(t.id));
+    }
+
+    // Deduplicate identical allocations after re-pointing
+    const dedupedAllocs = new Map<string, TeacherAllocation>();
+    this.allocations.forEach((a) => {
+      const key = `${a.teacherId}|${a.subjectCode}|${a.branchCode}|${a.batchName}|${a.semester}|${a.academicYear}`;
+      const prev = dedupedAllocs.get(key);
+      if (!prev) {
+        dedupedAllocs.set(key, a);
+      } else {
+        prev.isMainFaculty = prev.isMainFaculty || a.isMainFaculty;
+        prev.isQpSetter = prev.isQpSetter || a.isQpSetter;
+        if ((!prev.subjectName || prev.subjectName.toUpperCase() === prev.subjectCode.toUpperCase()) && a.subjectName) {
+          prev.subjectName = a.subjectName;
+        }
+      }
+    });
+    this.allocations = Array.from(dedupedAllocs.values());
+
+    try {
+      localStorage.setItem(TEACHER_MIGRATION_DONE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+
+    this.auditLogs.push({
+      id: 'log_' + Date.now() + '_tclean',
+      userId: 'system_migration',
+      userName: 'Automatic Teacher Migration',
+      action: 'UPDATE',
+      tableName: 'teachers',
+      recordId: 'auto_migration_v1',
+      timestamp: new Date().toISOString(),
+      notes: `Auto-migration (${trigger}): Teacher names cleaned (${fixedCount} fixed, ${mergedCount} merged) [backup: ${backupFile}]`,
+    });
+
+    this.teacherMigrationNotice = {
+      fixedCount,
+      mergedCount,
+      samples: Array.from(sampleSet).slice(0, 5),
+      completedAt: new Date().toISOString(),
+    };
+
+    this.saveToStorage();
+  }
+
+  private inferTeacherDepartmentFromAllocations(
+    teacherId: string,
+    fallbackDept: StudentBranchCode
+  ): StudentBranchCode {
+    const allocs = this.allocations.filter((a) => a.teacherId === teacherId);
+    if (allocs.length === 0) return fallbackDept;
+
+    const specificCounts = new Map<BranchCode, number>();
+    allocs.forEach((a) => {
+      const br = inferBranchFromCourseCode(a.subjectCode);
+      if (br && br !== 'COMMON') {
+        specificCounts.set(br, (specificCounts.get(br) || 0) + 1);
+      }
+    });
+    if (specificCounts.size > 0) {
+      const top = Array.from(specificCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+      if (top) return top[0];
+    }
+
+    if (!fallbackDept || fallbackDept === 'UNASSIGNED') {
+      const allocBranches = new Set(
+        allocs.map((a) => normalizeStoredBranchCode(a.branchCode)).filter((b) => b !== 'UNASSIGNED' && b !== 'COMMON')
+      );
+      if (allocBranches.size === 1) {
+        return Array.from(allocBranches)[0];
+      }
+    }
+    return fallbackDept;
+  }
+
+  public inspectCrossBatchMismatchEvidence(): CrossBatchMismatchEvidence[] {
+    const fileNameById = new Map<string, string>();
+    this.uploadedFiles.forEach((f) => fileNameById.set(f.id, f.fileName));
+
+    const results: CrossBatchMismatchEvidence[] = [];
+    for (const s of this.students) {
+      const regUpper = String(s.registerNumber || '').trim().toUpperCase();
+      if (!regUpper || PENDING_REG_REGEX.test(regUpper)) continue;
+      const regBatch = detectBatchFromRegNo(regUpper);
+      const regBranch = detectBranchFromRegNo(regUpper);
+      const storedBatch = normalizeFullBatchName(s.batchName);
+      if (!regBatch || storedBatch === 'Unassigned' || storedBatch === regBatch) continue;
+
+      const stuAttempts = this.attempts.filter((a) => a.studentId === s.id);
+      const examSessions = Array.from(new Set(stuAttempts.map((a) => a.examMonthYear).filter(Boolean)));
+      const sourceFiles = Array.from(
+        new Set(
+          stuAttempts
+            .map((a) => (a.sourceFileId ? fileNameById.get(a.sourceFileId) || a.sourceFileId : ''))
+            .filter(Boolean)
+        )
+      );
+      const attemptBatches = Array.from(
+        new Set(
+          stuAttempts
+            .map((a) => computeAcademicYearForBatchSem(storedBatch, isNumericSemester(a.semester) ? a.semester : null))
+            .filter((x): x is string => Boolean(x))
+        )
+      );
+      const auditNotes = this.auditLogs
+        .filter((l) => l.recordId === s.id || (l.notes && l.notes.includes(regUpper)))
+        .slice(-5)
+        .map((l) => `${l.timestamp.slice(0, 10)}: ${l.notes || l.action}`);
+
+      const isSupplementaryInLaterSession =
+        stuAttempts.length > 0 && stuAttempts.every((a) => a.attemptType === 'supplementary');
+      const likelyCause = auditNotes.some((n) => /excel|student_list_import|batch/i.test(n))
+        ? `Linked/updated with Excel row bearing ${storedBatch} while Reg No ${regUpper} indicates admission cohort ${regBatch}.`
+        : isSupplementaryInLaterSession
+        ? `Older ${regBatch} student appeared in supplementary exam session(s) (${examSessions.join(', ') || 'later session'}) and received batch ${storedBatch}.`
+        : `Register number prefix indicates admission cohort ${regBatch}, whereas stored student record lists batch ${storedBatch}.`;
+
+      results.push({
+        studentId: s.id,
+        registerNumber: regUpper,
+        name: s.name,
+        storedBatchName: storedBatch,
+        regDerivedBatchName: regBatch,
+        storedBranchCode: s.branchCode,
+        regDerivedBranchCode: regBranch || s.branchCode,
+        attemptsCount: stuAttempts.length,
+        attemptBatches,
+        examSessions,
+        sourceFiles,
+        auditNotes,
+        likelyCause,
+      });
+    }
+    return results;
+  }
+
+  private isRegularAttempt(att: Pick<ResultAttempt, 'attemptType'>): boolean {
+    return att.attemptType === 'regular';
+  }
+
+  private isGroupASwappable1xxCourse(code: string): boolean {
+    return new Set([
+      'PHT100',
+      'PHT110',
+      'CYT100',
+      'EST100',
+      'EST110',
+      'EST120',
+      'EST130',
+      'PHL120',
+      'CYL120',
+      'ESL120',
+      'ESL130',
+    ]).has(code.toUpperCase());
+  }
+
+  private buildRegularAttemptMaps() {
+    const stuById = new Map<string, Student>(this.students.map((s) => [s.id, s]));
+    const stuSemByIdCode = new Map<string, number>();
+    const stuSemByRegCode = new Map<string, number>();
+    const batchBranchSemCounts = new Map<string, Map<number, number>>();
+    const batchSemCounts = new Map<string, Map<number, number>>();
+    const globalSemCounts = new Map<string, Map<number, number>>();
+
+    for (const att of this.attempts) {
+      if (!this.isRegularAttempt(att)) continue;
+      const code = String(att.subjectCode || '').trim().toUpperCase();
+      if (!isValidKtuCourseCode(code)) continue;
+      const semNum = parseNumericSemester(att.semester);
+      if (semNum === null) continue;
+
+      if (att.studentId) {
+        const k1 = `${att.studentId}|${code}`;
+        if (!stuSemByIdCode.has(k1)) stuSemByIdCode.set(k1, semNum);
+      }
+      const regUpper = String(att.registerNumber || '').trim().toUpperCase();
+      if (regUpper && !PENDING_REG_REGEX.test(regUpper)) {
+        const k2 = `${regUpper}|${code}`;
+        if (!stuSemByRegCode.has(k2)) stuSemByRegCode.set(k2, semNum);
+      }
+
+      const stu = stuById.get(att.studentId);
+      const rawBatch = detectBatchFromRegNo(regUpper) || stu?.batchName;
+      const batch = normalizeFullBatchName(rawBatch);
+      const branch =
+        detectBranchFromRegNo(regUpper) ||
+        (stu?.branchCode && stu.branchCode !== 'UNASSIGNED' ? stu.branchCode : 'UNASSIGNED');
+
+      if (batch && batch !== 'Unassigned') {
+        const bKey = `${batch}|${code}`;
+        const bm = batchSemCounts.get(bKey) || new Map<number, number>();
+        bm.set(semNum, (bm.get(semNum) || 0) + 1);
+        batchSemCounts.set(bKey, bm);
+
+        if (branch && branch !== 'UNASSIGNED') {
+          const bbKey = `${batch}|${branch}|${code}`;
+          const bbm = batchBranchSemCounts.get(bbKey) || new Map<number, number>();
+          bbm.set(semNum, (bbm.get(semNum) || 0) + 1);
+          batchBranchSemCounts.set(bbKey, bbm);
+        }
+      }
+
+      const gm = globalSemCounts.get(code) || new Map<number, number>();
+      gm.set(semNum, (gm.get(semNum) || 0) + 1);
+      globalSemCounts.set(code, gm);
+    }
+
+    const pickMode = (m?: Map<number, number>): number | null => {
+      if (!m || m.size === 0) return null;
+      return Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
+    };
+
+    return {
+      stuById,
+      stuSemByIdCode,
+      stuSemByRegCode,
+      batchBranchSemCounts,
+      batchSemCounts,
+      globalSemCounts,
+      pickMode,
+    };
+  }
+
+  private resolveSupplementaryAttemptSemester(
+    att: ResultAttempt,
+    stu: Student | undefined,
+    maps: ReturnType<ResultDatabaseService['buildRegularAttemptMaps']>
+  ): SemesterValue {
+    const code = String(att.subjectCode || '').trim().toUpperCase();
+    if (!code) return 'Unknown';
+
+    // 1. Same student's regular attempt of the same course code
+    if (att.studentId) {
+      const hitById = maps.stuSemByIdCode.get(`${att.studentId}|${code}`);
+      if (hitById !== undefined) return hitById;
+    }
+    const regUpper = String(att.registerNumber || stu?.registerNumber || '').trim().toUpperCase();
+    if (regUpper && !PENDING_REG_REGEX.test(regUpper)) {
+      const hitByReg = maps.stuSemByRegCode.get(`${regUpper}|${code}`);
+      if (hitByReg !== undefined) return hitByReg;
+    }
+
+    // 2. Mode semester of that course code across the batch's regular attempts
+    const rawBatch = detectBatchFromRegNo(regUpper) || stu?.batchName;
+    const batch = normalizeFullBatchName(rawBatch);
+    const branch =
+      detectBranchFromRegNo(regUpper) ||
+      (stu?.branchCode && stu.branchCode !== 'UNASSIGNED' ? stu.branchCode : 'UNASSIGNED');
+
+    if (batch && batch !== 'Unassigned') {
+      if (branch && branch !== 'UNASSIGNED') {
+        const bbMode = maps.pickMode(maps.batchBranchSemCounts.get(`${batch}|${branch}|${code}`));
+        if (bbMode !== null) return bbMode;
+      }
+      const bMode = maps.pickMode(maps.batchSemCounts.get(`${batch}|${code}`));
+      if (bMode !== null) return bMode;
+    }
+
+    // 3. Only if both fail -> "Unknown" (never default to S1)
+    return 'Unknown';
+  }
+
+  private resolveAllocationBranch(alloc: TeacherAllocation): StudentBranchCode {
+    const codeUpper = String(alloc.subjectCode || '').trim().toUpperCase();
+    const inferred = inferBranchFromCourseCode(codeUpper);
+    if (inferred && inferred !== 'COMMON') {
+      return inferred;
+    }
+    const normCur = normalizeStoredBranchCode(alloc.branchCode);
+    if (normCur && normCur !== 'UNASSIGNED') {
+      return normCur;
+    }
+    return inferred || 'UNASSIGNED';
+  }
+
+  private captureAuditStats(): DataAuditBeforeAfterStats {
+    const t3 = this.getProgramSemesterWise('2025-26');
+    let t3S7S8RegCount = 0;
+    t3.programBlocks.forEach((b) => {
+      b.rows.forEach((r) => {
+        if (r.semester === 'S7' || r.semester === 'S8') {
+          t3S7S8RegCount += r.registered;
+        }
+      });
+    });
+
+    const t4 = this.getGraduationStatistics();
+    const t4Batch2022 = t4.find((b) => b.batch === '2022-2026');
+    const t4S8RegCount = t4Batch2022?.batchTotal.registeredS8 ?? 0;
+
+    const t2SuppBySem: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+    const { canonicalStudents } = this.getCanonicalReportContext();
+    canonicalStudents.forEach((s) => {
+      for (let sem = 1; sem <= 8; sem++) {
+        t2SuppBySem[sem] += s.backlogsBySemester?.[sem] || 0;
+      }
+    });
+
+    const subjectsAtS1Count = this.subjects.filter(
+      (s) => parseNumericSemester(s.semester) === 1
+    ).length;
+
+    const junkCourseCount =
+      this.subjects.filter((s) => !isValidKtuCourseCode(s.code)).length +
+      this.attempts.filter((a) => !isValidKtuCourseCode(a.subjectCode)).length +
+      this.allocations.filter((a) => !isValidKtuCourseCode(a.subjectCode)).length;
+
+    return {
+      t3S7S8RegCount,
+      t4S8RegCount,
+      t2SuppBySem,
+      subjectsAtS1Count,
+      junkCourseCount,
+    };
+  }
+
+  public getUnresolvedSupplementaryAttempts(): UnresolvedSupplementaryItem[] {
+    const stuById = new Map(this.students.map((s) => [s.id, s]));
+    return this.attempts
+      .filter((a) => !this.isRegularAttempt(a) && parseNumericSemester(a.semester) === null)
+      .map((a) => {
+        const stu = stuById.get(a.studentId);
+        const regNo = stu?.registerNumber || a.registerNumber;
+        return {
+          attemptId: a.id,
+          registerNumber: regNo,
+          studentName: stu?.name || '—',
+          batchName: stu?.batchName || detectBatchFromRegNo(regNo) || 'Unassigned',
+          branchCode: stu?.branchCode || detectBranchFromRegNo(regNo) || 'UNASSIGNED',
+          subjectCode: a.subjectCode,
+          examMonthYear: a.examMonthYear,
+          academicYear: a.academicYear,
+          grade: a.grade,
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.batchName.localeCompare(b.batchName) ||
+          a.registerNumber.localeCompare(b.registerNumber) ||
+          a.subjectCode.localeCompare(b.subjectCode)
+      );
+  }
+
+  private hasDataAuditMigrationIssues(): boolean {
+    for (const s of this.students) {
+      const cleaned = stripTrailingGradesFromStudentName(s.name);
+      if (cleaned && cleaned !== String(s.name || '').replace(/\s+/g, ' ').trim()) {
+        return true;
+      }
+      const detectedBranch = detectBranchFromRegNo(s.registerNumber);
+      if (detectedBranch && s.branchCode !== detectedBranch) {
+        return true;
+      }
+    }
+
+    if (
+      this.subjects.some((s) => !isValidKtuCourseCode(s.code)) ||
+      this.attempts.some((a) => !isValidKtuCourseCode(a.subjectCode)) ||
+      this.allocations.some((a) => !isValidKtuCourseCode(a.subjectCode)) ||
+      this.effectiveCourses.some((e) => !isValidKtuCourseCode(e.subjectCode))
+    ) {
+      return true;
+    }
+
+    const maps = this.buildRegularAttemptMaps();
+    const allocsByCode = new Map<string, TeacherAllocation[]>();
+    this.allocations.forEach((a) => {
+      const code = String(a.subjectCode || '').trim().toUpperCase();
+      const list = allocsByCode.get(code) || [];
+      list.push(a);
+      allocsByCode.set(code, list);
+    });
+
+    const subjectByCode = new Map<string, Subject>();
+    for (const sub of this.subjects) {
+      const code = String(sub.code || '').trim().toUpperCase();
+      subjectByCode.set(code, sub);
+      const matchingAllocs = allocsByCode.get(code) || [];
+      const allocWithSem = matchingAllocs.find((a) => isNumericSemester(parseNumericSemester(a.semester)));
+      const regMode = maps.pickMode(maps.globalSemCounts.get(code));
+      const branchSet = new Set(
+        matchingAllocs
+          .map((a) => this.resolveAllocationBranch(a))
+          .filter((b) => b && b !== 'UNASSIGNED')
+      );
+      const allocBranch =
+        branchSet.size > 1 ? 'COMMON' : branchSet.size === 1 ? Array.from(branchSet)[0] : undefined;
+      const curSemInput: SemesterValue | undefined =
+        regMode === null &&
+        !allocWithSem &&
+        this.isGroupASwappable1xxCourse(code) &&
+        parseNumericSemester(sub.semester) === 1
+          ? 'Unknown'
+          : sub.semester;
+
+      const resolved = resolveSubjectSemesterAndBranch(code, {
+        regularModeSemester: regMode ?? undefined,
+        currentSemester: curSemInput,
+        allocationSemester: parseNumericSemester(allocWithSem?.semester) ?? undefined,
+        currentBranch: sub.branchCode,
+        allocationBranch: allocBranch,
+      });
+      const curSubSemNorm = parseNumericSemester(sub.semester) ?? 'Unknown';
+      if (resolved.semester !== curSubSemNorm || resolved.branchCode !== sub.branchCode) {
+        return true;
+      }
+    }
+
+    for (const att of this.attempts) {
+      const code = String(att.subjectCode || '').trim().toUpperCase();
+      const stu = maps.stuById.get(att.studentId);
+      const schemeInfo = this.getGradePointsForScheme(att.grade, '2019');
+      if (att.gradePoint !== schemeInfo.points || att.isPass !== schemeInfo.isPass) {
+        return true;
+      }
+
+      const normAy = normalizeAcademicYearFull(att.academicYear);
+      if (normAy !== att.academicYear) return true;
+
+      if (this.isRegularAttempt(att)) {
+        const semNum = parseNumericSemester(att.semester);
+        const normSem: SemesterValue = semNum ?? 'Unknown';
+        if (normSem !== att.semester) return true;
+        if (semNum !== null) {
+          const batch = detectBatchFromRegNo(att.registerNumber) || stu?.batchName;
+          const expectedAy = computeAcademicYearForBatchSem(batch, semNum);
+          if (expectedAy && !academicYearsEqual(att.academicYear, expectedAy)) {
+            return true;
+          }
+        }
+      } else {
+        const curSemNorm: SemesterValue = parseNumericSemester(att.semester) ?? 'Unknown';
+        const targetSem = this.resolveSupplementaryAttemptSemester(att, stu, maps);
+        if (targetSem !== curSemNorm) return true;
+        if (normAy === 'Unassigned') {
+          const derived =
+            deriveAcademicYearFromExamSession(att.examMonthYear) ||
+            computeAcademicYearForBatchSem(
+              detectBatchFromRegNo(att.registerNumber) || stu?.batchName,
+              parseNumericSemester(targetSem)
+            );
+          if (derived) return true;
+        }
+      }
+    }
+
+    for (const alloc of this.allocations) {
+      const code = String(alloc.subjectCode || '').trim().toUpperCase();
+      const targetBranch = this.resolveAllocationBranch(alloc);
+      if (targetBranch !== alloc.branchCode) return true;
+
+      const curSem = parseNumericSemester(alloc.semester);
+      const validPair = getValidSemesterPairForCourseCode(code);
+      const sub = subjectByCode.get(code);
+      const subSem = sub ? parseNumericSemester(sub.semester) : null;
+      let effectiveSem = curSem;
+      if (
+        subSem !== null &&
+        (curSem === null || (validPair && curSem !== validPair[0] && curSem !== validPair[1]))
+      ) {
+        effectiveSem = subSem;
+      }
+      if (effectiveSem !== null && effectiveSem !== alloc.semester) return true;
+
+      const normAy = normalizeAcademicYearFull(alloc.academicYear);
+      if (normAy !== alloc.academicYear) return true;
+
+      const normBatch = normalizeFullBatchName(alloc.batchName);
+      if (normBatch !== 'Unassigned' && effectiveSem !== null) {
+        const expectedAllocAy = computeAcademicYearForBatchSem(normBatch, effectiveSem);
+        if (expectedAllocAy && !academicYearsEqual(alloc.academicYear, expectedAllocAy)) {
+          return true;
+        }
+      }
+    }
+
+    for (const t of this.teachers) {
+      const inferredDept = this.inferTeacherDepartmentFromAllocations(t.id, t.departmentCode);
+      if (inferredDept && inferredDept !== t.departmentCode) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  public runAutomaticDataAuditMigrationIfNeeded(
+    trigger: 'load' | 'idb_hydrate' | 'ingest' | 'restore'
+  ): DataAuditMigrationNotice | null {
+    const hasData =
+      this.students.length > 0 ||
+      this.subjects.length > 0 ||
+      this.teachers.length > 0 ||
+      this.attempts.length > 0 ||
+      this.allocations.length > 0;
+    if (!hasData) return null;
+
+    let migrationDone = false;
+    try {
+      migrationDone = localStorage.getItem(DATA_AUDIT_MIGRATION_DONE_KEY) === 'true';
+    } catch {
+      migrationDone = false;
+    }
+
+    const hasIssues = this.hasDataAuditMigrationIssues();
+    if (migrationDone && !hasIssues) return null;
+
+    if (!hasIssues && migrationDone) {
+      return null;
+    }
+
+    if (!hasIssues && !migrationDone) {
+      try {
+        localStorage.setItem(DATA_AUDIT_MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore quota errors
+      }
+      return null;
+    }
+
+    // Capture BEFORE report totals
+    const beforeStats = this.captureAuditStats();
+
+    // 1. Save full pre-migration snapshot in localStorage AND download .json backup FIRST
+    try {
+      const preBackupJson = this.exportFullBackupJson();
+      localStorage.setItem(DATA_AUDIT_MIGRATION_BACKUP_KEY, preBackupJson);
+    } catch {
+      // ignore if localStorage quota exceeded; file download below creates backup
+    }
+    const backupFile = this.downloadBackupFile('ktu_pre_data_audit_v2_backup');
+
+    // 2. Purge junk/placeholder course codes (e.g. SUB9 failing /^[A-Z]{3}[0-9]{3}$/)
+    const junkCodesSet = new Set<string>();
+    this.subjects.forEach((s) => {
+      if (!isValidKtuCourseCode(s.code)) junkCodesSet.add(String(s.code || '').trim());
+    });
+    this.attempts.forEach((a) => {
+      if (!isValidKtuCourseCode(a.subjectCode)) junkCodesSet.add(String(a.subjectCode || '').trim());
+    });
+    this.allocations.forEach((a) => {
+      if (!isValidKtuCourseCode(a.subjectCode)) junkCodesSet.add(String(a.subjectCode || '').trim());
+    });
+    const removedJunkCourses = Array.from(junkCodesSet).filter(Boolean).sort();
+    if (removedJunkCourses.length > 0) {
+      this.subjects = this.subjects.filter((s) => isValidKtuCourseCode(s.code));
+      this.attempts = this.attempts.filter((a) => isValidKtuCourseCode(a.subjectCode));
+      this.allocations = this.allocations.filter((a) => isValidKtuCourseCode(a.subjectCode));
+      this.effectiveCourses = this.effectiveCourses.filter((e) => isValidKtuCourseCode(e.subjectCode));
+    }
+
+    // 3. Clean student names & sync branchCode from register number (NEVER changing NIE19MC003.batchName)
+    let cleanedNamesCount = 0;
+    const cleanedNameSamples: Array<{ registerNumber: string; before: string; after: string }> = [];
+    this.students.forEach((s) => {
+      const before = s.name;
+      const after = stripTrailingGradesFromStudentName(before);
+      if (after && after !== before) {
+        s.name = after;
+        cleanedNamesCount++;
+        if (cleanedNameSamples.length < 15) {
+          cleanedNameSamples.push({ registerNumber: s.registerNumber, before, after });
+        }
+      }
+      const detectedBranch = detectBranchFromRegNo(s.registerNumber);
+      if (detectedBranch && s.branchCode !== detectedBranch) {
+        s.branchCode = detectedBranch;
+      }
+    });
+    this.pdfReviewQueue.forEach((q) => {
+      if (q.studentName && !isPlaceholderStudentName(q.studentName)) {
+        const cleaned = stripTrailingGradesFromStudentName(q.studentName);
+        if (cleaned) q.studentName = cleaned;
+      }
+    });
+
+    // 4. First normalize regular attempts (preserve 1..8 Grade Card semester!) + fix gradePoint/isPass + fix regular AY
+    const stuById = new Map(this.students.map((s) => [s.id, s]));
+    let fixedGradePointsCount = 0;
+    let fixedAttemptsSemCount = 0;
+    let fixedAttemptsAyCount = 0;
+
+    this.attempts.forEach((att) => {
+      att.subjectCode = String(att.subjectCode || '').trim().toUpperCase();
+      att.registerNumber = String(att.registerNumber || '').trim().toUpperCase();
+      const schemeInfo = this.getGradePointsForScheme(att.grade, '2019');
+      if (att.gradePoint !== schemeInfo.points || att.isPass !== schemeInfo.isPass) {
+        att.gradePoint = schemeInfo.points;
+        att.isPass = schemeInfo.isPass;
+        fixedGradePointsCount++;
+      }
+
+      if (this.isRegularAttempt(att)) {
+        const parsedSem = parseNumericSemester(att.semester);
+        const normSem: SemesterValue = parsedSem ?? 'Unknown';
+        if (normSem !== att.semester) {
+          att.semester = normSem;
+          fixedAttemptsSemCount++;
+        }
+        const prevAy = att.academicYear;
+        let nextAy = normalizeAcademicYearFull(prevAy);
+        if (parsedSem !== null) {
+          const stu = stuById.get(att.studentId);
+          const batch = detectBatchFromRegNo(att.registerNumber) || stu?.batchName;
+          const expectedAy = computeAcademicYearForBatchSem(batch, parsedSem);
+          if (expectedAy) {
+            nextAy = expectedAy;
+          }
+        }
+        if (nextAy !== prevAy) {
+          att.academicYear = nextAy;
+          fixedAttemptsAyCount++;
+        }
+      }
+    });
+
+    // Build regular attempt maps AFTER regular attempts are normalized
+    const regularMaps = this.buildRegularAttemptMaps();
+
+    // 5. Re-resolve EVERY supplementary / revaluation attempt semester using:
+    //    (1) same student's regular attempt -> (2) batch's regular attempts mode -> (3) 'Unknown'
+    this.attempts.forEach((att) => {
+      if (this.isRegularAttempt(att)) return;
+      const stu = stuById.get(att.studentId);
+      const curSemNorm: SemesterValue = parseNumericSemester(att.semester) ?? 'Unknown';
+      const resolvedSem = this.resolveSupplementaryAttemptSemester(att, stu, regularMaps);
+      if (resolvedSem !== att.semester || curSemNorm !== att.semester) {
+        att.semester = resolvedSem;
+        fixedAttemptsSemCount++;
+      }
+
+      const prevAy = att.academicYear;
+      let nextAy = normalizeAcademicYearFull(prevAy);
+      if (nextAy === 'Unassigned') {
+        nextAy =
+          deriveAcademicYearFromExamSession(att.examMonthYear) ||
+          computeAcademicYearForBatchSem(
+            detectBatchFromRegNo(att.registerNumber) || stu?.batchName,
+            parseNumericSemester(resolvedSem)
+          ) ||
+          'Unassigned';
+      }
+      if (nextAy !== prevAy) {
+        att.academicYear = nextAy;
+        fixedAttemptsAyCount++;
+      }
+    });
+
+    // 6. Fix TeacherAllocation branches first so subject resolution reads clean allocation branches
+    let fixedAllocationsCount = 0;
+    const allocsByCode = new Map<string, TeacherAllocation[]>();
+    this.allocations.forEach((alloc) => {
+      const code = String(alloc.subjectCode || '').trim().toUpperCase();
+      alloc.subjectCode = code;
+      const targetBranch = this.resolveAllocationBranch(alloc);
+      if (targetBranch !== alloc.branchCode) {
+        alloc.branchCode = targetBranch;
+        fixedAllocationsCount++;
+      }
+      const list = allocsByCode.get(code) || [];
+      list.push(alloc);
+      allocsByCode.set(code, list);
+    });
+
+    // 7. Resolve Subject semester (from global regular attempts mode -> allocation -> code rule -> 'Unknown') and branchCode
+    let fixedSubjectsCount = 0;
+    let commonSubjectsCount = 0;
+    const subjectByCode = new Map<string, Subject>();
+
+    this.subjects.forEach((sub) => {
+      const code = String(sub.code || '').trim().toUpperCase();
+      sub.code = code;
+      const matchingAllocs = allocsByCode.get(code) || [];
+      const allocWithSem = matchingAllocs.find((a) => isNumericSemester(parseNumericSemester(a.semester)));
+      const regMode = regularMaps.pickMode(regularMaps.globalSemCounts.get(code));
+      const branchSet = new Set(
+        matchingAllocs
+          .map((a) => this.resolveAllocationBranch(a))
+          .filter((b) => b && b !== 'UNASSIGNED')
+      );
+      const allocBranch =
+        branchSet.size > 1 ? 'COMMON' : branchSet.size === 1 ? Array.from(branchSet)[0] : undefined;
+
+      const curSemInput: SemesterValue | undefined =
+        regMode === null &&
+        !allocWithSem &&
+        this.isGroupASwappable1xxCourse(code) &&
+        parseNumericSemester(sub.semester) === 1
+          ? 'Unknown'
+          : sub.semester;
+
+      const resolved = resolveSubjectSemesterAndBranch(code, {
+        regularModeSemester: regMode ?? undefined,
+        currentSemester: curSemInput,
+        allocationSemester: parseNumericSemester(allocWithSem?.semester) ?? undefined,
+        currentBranch: sub.branchCode,
+        allocationBranch: allocBranch,
+      });
+
+      let changed = false;
+      if (resolved.semester !== sub.semester) {
+        sub.semester = resolved.semester;
+        changed = true;
+      }
+      if (resolved.branchCode !== sub.branchCode) {
+        sub.branchCode = resolved.branchCode;
+        changed = true;
+      }
+      const cleanName = cleanCourseNameNoise(sub.name, code);
+      if (cleanName && cleanName.toUpperCase() !== code && cleanName !== sub.name) {
+        sub.name = cleanName;
+        changed = true;
+      } else if ((!sub.name || sub.name.toUpperCase() === code) && KTU_STANDARD_SUBJECT_NAMES[code]) {
+        sub.name = KTU_STANDARD_SUBJECT_NAMES[code];
+        changed = true;
+      }
+      if (changed) fixedSubjectsCount++;
+      if (sub.branchCode === 'COMMON') commonSubjectsCount++;
+      subjectByCode.set(code, sub);
+    });
+
+    // 8. Sync allocation semesters & academic years (fixes e.g. Mr Aswin MET205 2022-2026 S3 stale AY -> '2023-2024')
+    let fixedAllocationsAyCount = 0;
+    this.allocations.forEach((alloc) => {
+      const code = alloc.subjectCode.toUpperCase();
+      const validPair = getValidSemesterPairForCourseCode(code);
+      const sub = subjectByCode.get(code);
+      const subSem = sub ? parseNumericSemester(sub.semester) : null;
+      const curSem = parseNumericSemester(alloc.semester);
+      if (
+        subSem !== null &&
+        (curSem === null || (validPair && curSem !== validPair[0] && curSem !== validPair[1]))
+      ) {
+        alloc.semester = subSem;
+        fixedAllocationsCount++;
+      } else if (curSem !== null && curSem !== alloc.semester) {
+        alloc.semester = curSem;
+        fixedAllocationsCount++;
+      }
+
+      const finalSem = parseNumericSemester(alloc.semester);
+      const prevAy = alloc.academicYear;
+      let nextAy = normalizeAcademicYearFull(prevAy);
+      const normBatch = normalizeFullBatchName(alloc.batchName);
+      if (normBatch !== 'Unassigned' && finalSem !== null) {
+        nextAy = computeAcademicYearForBatchSem(normBatch, finalSem) || nextAy;
+      }
+      if (nextAy !== prevAy) {
+        alloc.academicYear = nextAy;
+        fixedAllocationsAyCount++;
+      }
+    });
+
+    // 9. Re-derive teacher departmentCode from courses taught
+    let fixedTeacherDeptCount = 0;
+    this.teachers.forEach((t) => {
+      const inferredDept = this.inferTeacherDepartmentFromAllocations(t.id, t.departmentCode);
+      if (inferredDept && inferredDept !== t.departmentCode) {
+        t.departmentCode = inferredDept;
+        fixedTeacherDeptCount++;
+      }
+    });
+
+    // 10. Recalculate standing for ALL students cleanly (using regular attempt's own semester)
+    this.students.forEach((s) => {
+      this.recalculateStudentStanding(s.id, true);
+    });
+
+    // Capture AFTER report totals
+    const afterStats = this.captureAuditStats();
+    const unresolvedSupplementaryCount = this.getUnresolvedSupplementaryAttempts().length;
+
+    // 11. Collect non-destructive evidence on cross-batch mismatches (e.g. NIE19MC003) & lateral placeholders
+    const crossBatchEvidence = this.inspectCrossBatchMismatchEvidence();
+    const lateralPlaceholderCount = this.students.filter(
+      (s) => /^LNIE/i.test(s.registerNumber) && isPlaceholderStudentName(s.name)
+    ).length;
+
+    try {
+      localStorage.setItem(DATA_AUDIT_MIGRATION_DONE_KEY, 'true');
+    } catch {
+      // ignore quota errors
+    }
+
+    this.auditLogs.push({
+      id: 'log_' + Date.now() + '_data_audit_v2',
+      userId: 'system_migration',
+      userName: 'Automatic Data Audit Migration V2',
+      action: 'UPDATE',
+      tableName: 'students',
+      recordId: 'data_audit_v2',
+      timestamp: new Date().toISOString(),
+      notes: `Auto-audit V2 (${trigger}): cleaned ${cleanedNamesCount} names, fixed ${fixedSubjectsCount} subjects (${commonSubjectsCount} COMMON), fixed ${fixedAttemptsSemCount} attempt sems (${unresolvedSupplementaryCount} unresolved Unknown), fixed ${fixedAttemptsAyCount} attempt AYs, recomputed ${fixedGradePointsCount} gradePoints, fixed ${fixedAllocationsCount} alloc branches/sems & ${fixedAllocationsAyCount} alloc AYs, purged ${removedJunkCourses.length} junk course code(s), T3 S7/S8 reg ${beforeStats.t3S7S8RegCount}->${afterStats.t3S7S8RegCount}, T4 S8 reg ${beforeStats.t4S8RegCount}->${afterStats.t4S8RegCount} [backup: ${backupFile}]`,
+    });
+
+    const notice: DataAuditMigrationNotice = {
+      backupFile,
+      cleanedNamesCount,
+      cleanedNameSamples,
+      fixedSubjectsCount,
+      commonSubjectsCount,
+      fixedAttemptsSemCount,
+      fixedAttemptsAyCount,
+      fixedGradePointsCount,
+      fixedAllocationsCount,
+      fixedAllocationsAyCount,
+      fixedTeacherDeptCount,
+      removedJunkCourses,
+      unresolvedSupplementaryCount,
+      beforeStats,
+      afterStats,
+      crossBatchEvidence,
+      lateralPlaceholderCount,
+      completedAt: new Date().toISOString(),
+    };
+    this.dataAuditMigrationNotice = notice;
+    this.saveToStorage();
+    return notice;
   }
 
   private saveToStorage() {
@@ -1033,8 +2636,10 @@ class ResultDatabaseService {
   }
 
   public clearAllData() {
-    localStorage.removeItem('KTU_RESULT_DB_V2');
-    localStorage.removeItem(DB_STORAGE_KEY);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('KTU_RESULT_DB_V2');
+      localStorage.removeItem(DB_STORAGE_KEY);
+    }
     void clearIndexedDB();
     this.students = [];
     this.subjects = [];
@@ -1073,7 +2678,9 @@ class ResultDatabaseService {
   }
 
   public getTeachers(): Teacher[] {
-    return [...this.teachers];
+    return [...this.teachers].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+    );
   }
 
   public getAllocations(): TeacherAllocation[] {
@@ -1110,11 +2717,23 @@ class ResultDatabaseService {
     return [...this.currentBatches];
   }
 
-  public inferStudentStatus(batchName: string): 'active' | 'graduated' {
+  public inferStudentStatus(
+    batchName: string,
+    student?: Pick<Student, 'id' | 'name' | 'registerNumber' | 'admissionNumber'>,
+    excelAuditIdSet?: Set<string>
+  ): 'active' | 'graduated' {
     const normalized = normalizeFullBatchName(batchName);
     if (!normalized || normalized === 'Unassigned') return 'active';
     const currentSet = new Set(this.currentBatches.map((b) => normalizeFullBatchName(b)));
-    return currentSet.has(normalized) ? 'active' : 'graduated';
+    if (currentSet.has(normalized)) return 'active';
+    if (
+      student &&
+      this.isExcelUploadedStudent(student, excelAuditIdSet) &&
+      this.isWithin2020To2026OrCurrent(normalized, currentSet)
+    ) {
+      return 'active';
+    }
+    return 'graduated';
   }
 
   public setCurrentBatches(
@@ -1128,10 +2747,11 @@ class ResultDatabaseService {
     const unique = Array.from(new Set(nextCurrentBatches.map((b) => b.trim()).filter(Boolean)));
     this.currentBatches = unique;
 
+    const excelIds = this.getExcelImportedStudentIdSet();
     let updatedStudents = 0;
     this.students.forEach((s) => {
       if (s.status === 'inactive') return; // preserve manual inactive
-      const expected = this.inferStudentStatus(s.batchName);
+      const expected = this.inferStudentStatus(s.batchName, s, excelIds);
       if (s.status !== expected) {
         s.status = expected;
         updatedStudents++;
@@ -1229,6 +2849,10 @@ class ResultDatabaseService {
       undefined,
       `Restored database backup (${this.students.length} students, ${this.teachers.length} teachers, ${this.attempts.length} result attempts)`
     );
+    this.runAutomaticTeacherMigrationIfNeeded('restore');
+    this.runAutomaticCyberMigrationIfNeeded('restore');
+    this.runAutomaticXlsxStudentStatusMigrationIfNeeded('restore');
+    this.runAutomaticDataAuditMigrationIfNeeded('restore');
     this.saveToStorage();
     return {
       ok: true,
@@ -1377,13 +3001,22 @@ class ResultDatabaseService {
 
     Object.keys(subjectMap).forEach((code) => {
       const subAttempts = subjectMap[code];
-      const subject = this.subjects.find((s) => s.code === code);
+      const subject = this.subjects.find((s) => s.code.toUpperCase() === code);
       const credits = subject ? Number(subject.credits) : 4.0;
-      const sem = subject ? subject.semester : Number(subAttempts[0]?.semester || 1);
-      const semBucket = semStats[sem] || semStats[1];
+      const regularSem = subAttempts
+        .filter((a) => this.isRegularAttempt(a))
+        .map((a) => parseNumericSemester(a.semester))
+        .find((s): s is number => s !== null);
+      const anyAttemptSem = subAttempts
+        .map((a) => parseNumericSemester(a.semester))
+        .find((s): s is number => s !== null);
+      const numericSem: number | null = regularSem ?? anyAttemptSem ?? null;
+      const semBucket = numericSem !== null ? semStats[numericSem] : null;
 
-      semBucket.registered += 1;
-      semBucket.effCredits += credits;
+      if (semBucket) {
+        semBucket.registered += 1;
+        semBucket.effCredits += credits;
+      }
 
       const resolved = subAttempts.map((att) => {
         const info = this.getGradePointsForScheme(att.grade, scheme);
@@ -1396,9 +3029,8 @@ class ResultDatabaseService {
           ? passed.reduce((best, curr) => (curr.points >= best.points ? curr : best))
           : null;
 
-      const regularAttempt =
-        resolved.find((r) => r.att.attemptType === 'regular') || resolved[0];
-      if (regularAttempt) {
+      const regularAttempt = resolved.find((r) => this.isRegularAttempt(r.att));
+      if (regularAttempt && semBucket) {
         semBucket.regCredits += credits;
         if (regularAttempt.isPass) {
           semBucket.regPoints += regularAttempt.points * credits;
@@ -1408,12 +3040,16 @@ class ResultDatabaseService {
       if (bestPass) {
         totalPoints += bestPass.points * credits;
         totalCredits += credits;
-        semBucket.passed += 1;
-        semBucket.effPoints += bestPass.points * credits;
+        if (semBucket) {
+          semBucket.passed += 1;
+          semBucket.effPoints += bestPass.points * credits;
+        }
       } else {
         activeBacklogsTotal++;
         totalCredits += credits;
-        semBucket.backlogs += 1;
+        if (semBucket) {
+          semBucket.backlogs += 1;
+        }
       }
     });
 
@@ -1458,6 +3094,9 @@ class ResultDatabaseService {
     const student = this.students.find((s) => s.id === studentId);
     if (!student) return;
 
+    const batch = this.batches.find((b) => b.name === student.batchName);
+    const scheme = batch?.regulationScheme || '2019';
+
     const studentAttempts = this.attempts
       .filter((a) => a.studentId === studentId)
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
@@ -1465,8 +3104,10 @@ class ResultDatabaseService {
     // Group attempts by subjectCode
     const subjectMap: Record<string, ResultAttempt[]> = {};
     studentAttempts.forEach((att) => {
-      if (!subjectMap[att.subjectCode]) subjectMap[att.subjectCode] = [];
-      subjectMap[att.subjectCode].push(att);
+      const code = String(att.subjectCode || '').trim().toUpperCase();
+      if (!code) return;
+      if (!subjectMap[code]) subjectMap[code] = [];
+      subjectMap[code].push(att);
     });
 
     // Clear old effective courses & semester summaries for this student before rebuilding
@@ -1505,55 +3146,75 @@ class ResultDatabaseService {
 
     Object.keys(subjectMap).forEach((code) => {
       const subAttempts = subjectMap[code];
-      const subject = this.subjects.find((s) => s.code === code);
+      const subject = this.subjects.find((s) => s.code.toUpperCase() === code);
       const credits = subject ? Number(subject.credits) : 4.0;
-      const sem = subject ? subject.semester : subAttempts[0]?.semester || 1;
-      const semBucket = semStats[sem] || semStats[1];
+      const regularSem = subAttempts
+        .filter((a) => this.isRegularAttempt(a))
+        .map((a) => parseNumericSemester(a.semester))
+        .find((s): s is number => s !== null);
+      const anyAttemptSem = subAttempts
+        .map((a) => parseNumericSemester(a.semester))
+        .find((s): s is number => s !== null);
+      const numericSem: number | null = regularSem ?? anyAttemptSem ?? null;
+      const semBucket = numericSem !== null ? semStats[numericSem] : null;
 
-      semBucket.registered += 1;
-      semBucket.effCredits += credits;
+      if (semBucket) {
+        semBucket.registered += 1;
+        semBucket.effCredits += credits;
+      }
 
-      const latestAttempt = subAttempts[subAttempts.length - 1];
-      const passedAttempts = subAttempts.filter((a) => a.isPass);
+      const resolved = subAttempts.map((att) => {
+        const info = this.getGradePointsForScheme(att.grade, scheme);
+        return { att, points: info.points, isPass: info.isPass };
+      });
+
+      const latestAttempt = resolved[resolved.length - 1];
+      const passedAttempts = resolved.filter((r) => r.isPass);
       const bestPassAttempt =
         passedAttempts.length > 0
-          ? passedAttempts.reduce((best, curr) => (curr.gradePoint >= best.gradePoint ? curr : best))
+          ? passedAttempts.reduce((best, curr) => (curr.points >= best.points ? curr : best))
           : null;
 
       // Regular sitting SGPA contribution
-      const regularAttempt = subAttempts.find((a) => a.attemptType === 'regular') || subAttempts[0];
-      if (regularAttempt) {
+      const regularAttempt = resolved.find((r) => this.isRegularAttempt(r.att));
+      if (regularAttempt && semBucket) {
         semBucket.regCredits += credits;
         if (regularAttempt.isPass) {
-          semBucket.regPoints += regularAttempt.gradePoint * credits;
+          semBucket.regPoints += regularAttempt.points * credits;
         }
       }
 
       if (bestPassAttempt) {
-        totalPoints += bestPassAttempt.gradePoint * credits;
+        totalPoints += bestPassAttempt.points * credits;
         totalCredits += credits;
-        semBucket.passed += 1;
-        semBucket.effPoints += bestPassAttempt.gradePoint * credits;
+        if (semBucket) {
+          semBucket.passed += 1;
+          semBucket.effPoints += bestPassAttempt.points * credits;
+        }
 
         this.effectiveCourses.push({
           studentId,
           subjectCode: code,
-          latestAttemptId: latestAttempt.id,
-          bestGrade: bestPassAttempt.grade,
+          latestAttemptId: latestAttempt.att.id,
+          bestGrade: bestPassAttempt.att.grade,
           isCleared: true,
           attemptsCount: subAttempts.length,
         });
       } else {
-        backlogsBySem[sem] = (backlogsBySem[sem] || 0) + 1;
+        if (numericSem !== null) {
+          backlogsBySem[numericSem] = (backlogsBySem[numericSem] || 0) + 1;
+        }
         activeBacklogsTotal++;
         totalCredits += credits;
-        semBucket.backlogs += 1;
+        if (semBucket) {
+          semBucket.backlogs += 1;
+        }
 
         this.effectiveCourses.push({
           studentId,
           subjectCode: code,
-          latestAttemptId: latestAttempt.id,
-          bestGrade: latestAttempt.grade,
+          latestAttemptId: latestAttempt.att.id,
+          bestGrade: latestAttempt.att.grade,
           isCleared: false,
           attemptsCount: subAttempts.length,
         });
@@ -1637,7 +3298,7 @@ class ResultDatabaseService {
 
   public updateStudentDetails(
     studentId: string,
-    updates: Partial<Pick<Student, 'name' | 'admissionNumber' | 'branchCode' | 'batchName' | 'status'>>,
+    updates: Partial<Pick<Student, 'name' | 'admissionNumber' | 'branchCode' | 'batchName' | 'status' | 'division'>>,
     adminUser: { id: string; name: string }
   ) {
     const student = this.students.find((s) => s.id === studentId);
@@ -1659,6 +3320,10 @@ class ResultDatabaseService {
     if (updates.status && updates.status !== student.status) {
       changes.push(`Status: ${student.status} -> ${updates.status}`);
       student.status = updates.status;
+    }
+    if (updates.division !== undefined && updates.division !== student.division) {
+      changes.push(`Division: ${student.division || '—'} -> ${updates.division}`);
+      student.division = updates.division;
     }
 
     if (changes.length > 0) {
@@ -1794,6 +3459,84 @@ class ResultDatabaseService {
     this.saveToStorage();
   }
 
+  public findUploadedFileByHash(fileHash: string): UploadedFile | undefined {
+    const target = String(fileHash || '').trim().toLowerCase();
+    if (!target) return undefined;
+    return this.uploadedFiles.find(
+      (f) =>
+        String(f.fileHash || '').toLowerCase() === target &&
+        (f.recordsParsed || 0) > 0 &&
+        (f.status === 'success' || (f.status as string) === 'Ingested')
+    );
+  }
+
+  private upsertIdempotentAttempt(
+    att: ResultAttempt,
+    sourceFileId?: string
+  ): 'added' | 'updated' | 'skipped' {
+    const normCode = String(att.subjectCode || '').trim().toUpperCase();
+    const normSem = String(att.semester ?? 'Unknown').trim().toUpperCase();
+    const normSession = String(att.examMonthYear || 'Unknown Session').trim().toLowerCase();
+
+    const existing = this.attempts.find((e) => {
+      if (e.studentId !== att.studentId) return false;
+      if (String(e.subjectCode || '').trim().toUpperCase() !== normCode) return false;
+      if (String(e.semester ?? 'Unknown').trim().toUpperCase() !== normSem) return false;
+      if (e.attemptType !== att.attemptType) return false;
+      if (att.attemptType === 'regular') return true;
+      const eSession = String(e.examMonthYear || 'Unknown Session').trim().toLowerCase();
+      return (
+        eSession === normSession ||
+        eSession === 'unknown session' ||
+        normSession === 'unknown session'
+      );
+    });
+
+    if (existing) {
+      const nextAy =
+        (!existing.academicYear || existing.academicYear === 'Unassigned') &&
+        att.academicYear &&
+        att.academicYear !== 'Unassigned'
+          ? att.academicYear
+          : existing.academicYear;
+      const nextSession =
+        (!existing.examMonthYear || existing.examMonthYear === 'Unknown Session') &&
+        att.examMonthYear &&
+        att.examMonthYear !== 'Unknown Session'
+          ? att.examMonthYear
+          : existing.examMonthYear;
+
+      const changed =
+        existing.grade !== att.grade ||
+        existing.gradePoint !== att.gradePoint ||
+        existing.isPass !== att.isPass ||
+        existing.earnedCredits !== att.earnedCredits ||
+        nextAy !== existing.academicYear ||
+        nextSession !== existing.examMonthYear;
+
+      if (!changed) {
+        return 'skipped';
+      }
+
+      existing.grade = att.grade;
+      existing.gradePoint = att.gradePoint;
+      existing.isPass = att.isPass;
+      existing.earnedCredits = att.earnedCredits;
+      existing.academicYear = nextAy;
+      existing.examMonthYear = nextSession;
+      existing.timestamp = att.timestamp || existing.timestamp;
+      if (sourceFileId) existing.sourceFileId = sourceFileId;
+      return 'updated';
+    }
+
+    this.attempts.push({
+      ...att,
+      subjectCode: normCode,
+      sourceFileId: att.sourceFileId || sourceFileId,
+    });
+    return 'added';
+  }
+
   // --- Ingestion Record Adders ---
   public addIngestedData(data: {
     students?: Student[];
@@ -1803,14 +3546,34 @@ class ResultDatabaseService {
     attempts?: ResultAttempt[];
     file: UploadedFile;
     adminUser: { id: string; name: string };
-  }) {
+    forceReingest?: boolean;
+  }): {
+    duplicateHandled: boolean;
+    attemptsAdded: number;
+    attemptsUpdated: number;
+    attemptsSkipped: number;
+    message?: string;
+  } {
+    const duplicateFile = !data.forceReingest ? this.findUploadedFileByHash(data.file.fileHash) : undefined;
+    if (duplicateFile) {
+      return {
+        duplicateHandled: true,
+        attemptsAdded: 0,
+        attemptsUpdated: 0,
+        attemptsSkipped: data.attempts?.length || duplicateFile.recordsParsed || 0,
+        message: `Duplicate file "${data.file.fileName}" matches previously ingested "${duplicateFile.fileName}". Insertion skipped.`,
+      };
+    }
+
     if (data.students) {
       data.students.forEach((s) => {
+        const normalizedBranch = normalizeStoredBranchCode(s.branchCode, s.registerNumber);
         const existingIdx = this.students.findIndex(
           (e) => e.registerNumber.toUpperCase() === s.registerNumber.toUpperCase()
         );
         if (existingIdx >= 0) {
           const cur = this.students[existingIdx];
+          const curBranch = normalizeStoredBranchCode(cur.branchCode, cur.registerNumber);
           // Merge ONLY empty/placeholder fields; never overwrite real name or admission number with blanks/placeholders
           const nextName =
             (!cur.name || isPlaceholderStudentName(cur.name)) && s.name && !isPlaceholderStudentName(s.name)
@@ -1818,9 +3581,9 @@ class ResultDatabaseService {
               : cur.name;
           const nextAdm = cur.admissionNumber || s.admissionNumber || undefined;
           const nextBranch =
-            (!cur.branchCode || cur.branchCode === 'UNASSIGNED') && s.branchCode && s.branchCode !== 'UNASSIGNED'
-              ? s.branchCode
-              : cur.branchCode;
+            (!curBranch || curBranch === 'UNASSIGNED') && normalizedBranch && normalizedBranch !== 'UNASSIGNED'
+              ? normalizedBranch
+              : curBranch;
           const nextBatch =
             (!cur.batchName || cur.batchName === 'Unassigned') && s.batchName && s.batchName !== 'Unassigned'
               ? s.batchName
@@ -1835,51 +3598,67 @@ class ResultDatabaseService {
         } else {
           this.students.push({
             ...s,
-            status: s.status || this.inferStudentStatus(s.batchName),
+            branchCode: normalizedBranch,
+            status: s.status || this.inferStudentStatus(s.batchName, s),
           });
         }
       });
     }
 
     if (data.subjects) {
-      data.subjects.forEach((sub) => {
-        const cleanSubName = cleanCourseNameNoise(sub.name, sub.code);
-        const existingSameScheme = this.subjects.find((e) => e.code === sub.code && e.scheme === sub.scheme);
-        const existingAnyScheme = this.subjects.find((e) => e.code === sub.code);
-        // Backfill real course names across any existing placeholder subjects of the same code
-        if (cleanSubName && cleanSubName.toUpperCase() !== sub.code.toUpperCase()) {
-          this.subjects.forEach((e) => {
-            if (e.code === sub.code && (!e.name || e.name.trim().toUpperCase() === e.code.toUpperCase())) {
-              e.name = cleanSubName;
-            }
-          });
-          this.allocations.forEach((a) => {
-            if (a.subjectCode === sub.code && (!a.subjectName || a.subjectName.trim().toUpperCase() === a.subjectCode.toUpperCase())) {
-              a.subjectName = cleanSubName;
-            }
-          });
-        }
-        if (existingSameScheme) {
-          if (!existingSameScheme.branchCode && sub.branchCode && sub.branchCode !== 'UNASSIGNED') {
-            existingSameScheme.branchCode = sub.branchCode;
+      data.subjects
+        .filter((sub) => isValidKtuCourseCode(sub.code))
+        .forEach((sub) => {
+          const codeUpper = sub.code.trim().toUpperCase();
+          const normalizedSubBranch = normalizeStoredBranchCode(sub.branchCode);
+          const cleanSubName = cleanCourseNameNoise(sub.name, codeUpper);
+          const existingSameScheme = this.subjects.find((e) => e.code === codeUpper && e.scheme === sub.scheme);
+          const existingAnyScheme = this.subjects.find((e) => e.code === codeUpper);
+          // Backfill real course names across any existing placeholder subjects of the same code
+          if (cleanSubName && cleanSubName.toUpperCase() !== codeUpper) {
+            this.subjects.forEach((e) => {
+              if (e.code === codeUpper && (!e.name || e.name.trim().toUpperCase() === e.code.toUpperCase())) {
+                e.name = cleanSubName;
+              }
+            });
+            this.allocations.forEach((a) => {
+              if (a.subjectCode === codeUpper && (!a.subjectName || a.subjectName.trim().toUpperCase() === a.subjectCode.toUpperCase())) {
+                a.subjectName = cleanSubName;
+              }
+            });
           }
-        } else {
-          const bestExistingName =
-            cleanSubName && cleanSubName.toUpperCase() !== sub.code.toUpperCase()
-              ? cleanSubName
-              : existingAnyScheme?.name || sub.name;
-          this.subjects.push({
-            ...sub,
-            name: bestExistingName,
-          });
-        }
-      });
+          if (existingSameScheme) {
+            if (
+              (!existingSameScheme.branchCode || existingSameScheme.branchCode === 'UNASSIGNED') &&
+              normalizedSubBranch &&
+              normalizedSubBranch !== 'UNASSIGNED'
+            ) {
+              existingSameScheme.branchCode = normalizedSubBranch;
+            }
+            if (!isNumericSemester(parseNumericSemester(existingSameScheme.semester)) && isNumericSemester(parseNumericSemester(sub.semester))) {
+              existingSameScheme.semester = parseNumericSemester(sub.semester)!;
+            }
+          } else {
+            const bestExistingName =
+              cleanSubName && cleanSubName.toUpperCase() !== codeUpper
+                ? cleanSubName
+                : existingAnyScheme?.name || sub.name;
+            this.subjects.push({
+              ...sub,
+              code: codeUpper,
+              semester: parseNumericSemester(sub.semester) ?? sub.semester,
+              branchCode: normalizedSubBranch,
+              name: bestExistingName,
+            });
+          }
+        });
     }
 
     // Track teacher id remapping when matched by normalized name
     const teacherIdRemap = new Map<string, string>();
     if (data.teachers) {
       data.teachers.forEach((t) => {
+        const normalizedDept = normalizeStoredBranchCode(t.departmentCode);
         const cleanName = cleanCorruptedFacultyName(t.name) || t.name;
         const cleanKtu = String(t.ktuFacultyId || '').trim().toUpperCase();
         const normName = normalizePersonName(cleanName);
@@ -1893,57 +3672,94 @@ class ResultDatabaseService {
 
         if (existing) {
           teacherIdRemap.set(t.id, existing.id);
+          if (isCorruptedTeacherName(existing.name)) {
+            existing.name = cleanCorruptedFacultyName(existing.name) || cleanName;
+          }
           if ((!existing.ktuFacultyId || existing.ktuFacultyId.startsWith('NO-ID')) && cleanKtu && !cleanKtu.startsWith('NO-ID')) {
             existing.ktuFacultyId = cleanKtu;
           }
-          if ((!existing.departmentCode || existing.departmentCode === 'UNASSIGNED') && t.departmentCode && t.departmentCode !== 'UNASSIGNED') {
-            existing.departmentCode = t.departmentCode;
+          if ((!existing.departmentCode || existing.departmentCode === 'UNASSIGNED') && normalizedDept && normalizedDept !== 'UNASSIGNED') {
+            existing.departmentCode = normalizedDept;
           }
           if (!existing.contactNumber && t.contactNumber) existing.contactNumber = t.contactNumber;
           if (!existing.email && t.email) existing.email = t.email;
         } else {
-          this.teachers.push({ ...t, name: cleanName });
+          this.teachers.push({ ...t, departmentCode: normalizedDept, name: cleanName });
           teacherIdRemap.set(t.id, t.id);
         }
       });
     }
 
     if (data.allocations) {
-      data.allocations.forEach((alloc) => {
-        const mappedTeacherId = teacherIdRemap.get(alloc.teacherId) || alloc.teacherId;
-        const cleanedAllocName = cleanCourseNameNoise(alloc.subjectName, alloc.subjectCode);
-        const existing = this.allocations.find(
-          (a) =>
-            a.teacherId === mappedTeacherId &&
-            a.subjectCode === alloc.subjectCode &&
-            a.branchCode === alloc.branchCode &&
-            a.batchName === alloc.batchName &&
-            a.semester === alloc.semester &&
-            a.academicYear === alloc.academicYear
-        );
-        if (existing) {
-          Object.assign(existing, {
-            ...alloc,
-            subjectName: cleanedAllocName,
-            id: existing.id,
-            teacherId: mappedTeacherId,
-          });
-        } else {
-          this.allocations.push({
-            ...alloc,
-            subjectName: cleanedAllocName,
-            teacherId: mappedTeacherId,
-          });
-        }
-      });
+      data.allocations
+        .filter((alloc) => isValidKtuCourseCode(alloc.subjectCode))
+        .forEach((alloc) => {
+          const codeUpper = alloc.subjectCode.trim().toUpperCase();
+          const normalizedAllocBranch = normalizeStoredBranchCode(alloc.branchCode);
+          const mappedTeacherId = teacherIdRemap.get(alloc.teacherId) || alloc.teacherId;
+          const cleanedAllocName = cleanCourseNameNoise(alloc.subjectName, codeUpper);
+          const existing = this.allocations.find(
+            (a) =>
+              a.teacherId === mappedTeacherId &&
+              a.subjectCode === codeUpper &&
+              a.branchCode === normalizedAllocBranch &&
+              a.batchName === alloc.batchName &&
+              a.semester === alloc.semester &&
+              a.academicYear === alloc.academicYear
+          );
+          if (existing) {
+            Object.assign(existing, {
+              ...alloc,
+              subjectCode: codeUpper,
+              branchCode: normalizedAllocBranch,
+              subjectName: cleanedAllocName,
+              id: existing.id,
+              teacherId: mappedTeacherId,
+            });
+          } else {
+            this.allocations.push({
+              ...alloc,
+              subjectCode: codeUpper,
+              branchCode: normalizedAllocBranch,
+              subjectName: cleanedAllocName,
+              teacherId: mappedTeacherId,
+            });
+          }
+        });
     }
 
+    let attemptsAdded = 0;
+    let attemptsUpdated = 0;
+    let attemptsSkipped = 0;
     if (data.attempts) {
       const affectedStudents = new Set<string>();
-      data.attempts.forEach((att) => {
-        this.attempts.push({ ...att, sourceFileId: att.sourceFileId || data.file.id });
-        affectedStudents.add(att.studentId);
-      });
+      const regularMaps = this.buildRegularAttemptMaps();
+      const stuById = regularMaps.stuById;
+      data.attempts
+        .filter((att) => isValidKtuCourseCode(att.subjectCode))
+        .forEach((att) => {
+          const codeUpper = att.subjectCode.trim().toUpperCase();
+          const stu = stuById.get(att.studentId);
+          let resolvedSem: SemesterValue = parseNumericSemester(att.semester) ?? 'Unknown';
+          if (!this.isRegularAttempt(att) && !isNumericSemester(parseNumericSemester(resolvedSem))) {
+            resolvedSem = this.resolveSupplementaryAttemptSemester({ ...att, subjectCode: codeUpper }, stu, regularMaps);
+          }
+          const schemeInfo = this.getGradePointsForScheme(att.grade, '2019');
+          const op = this.upsertIdempotentAttempt(
+            {
+              ...att,
+              subjectCode: codeUpper,
+              semester: resolvedSem,
+              gradePoint: schemeInfo.points,
+              isPass: schemeInfo.isPass,
+            },
+            att.sourceFileId || data.file.id
+          );
+          if (op === 'added') attemptsAdded++;
+          else if (op === 'updated') attemptsUpdated++;
+          else attemptsSkipped++;
+          affectedStudents.add(att.studentId);
+        });
       affectedStudents.forEach((sid) => this.recalculateStudentStanding(sid, true));
     }
 
@@ -1962,7 +3778,24 @@ class ResultDatabaseService {
       notes: `Ingested ${data.file.fileName} (${data.file.recordsParsed} records parsed)`,
     });
 
-    this.saveToStorage();
+    if (this.teachers.some((t) => isCorruptedTeacherName(t.name))) {
+      this.runAutomaticTeacherMigrationIfNeeded('ingest');
+    }
+    if (this.hasCyberMigrationIssues()) {
+      this.runAutomaticCyberMigrationIfNeeded('ingest');
+    }
+    if (this.hasDataAuditMigrationIssues()) {
+      this.runAutomaticDataAuditMigrationIfNeeded('ingest');
+    } else {
+      this.saveToStorage();
+    }
+
+    return {
+      duplicateHandled: false,
+      attemptsAdded,
+      attemptsUpdated,
+      attemptsSkipped,
+    };
   }
 
   public ingestPdfResultsWithMatching(data: {
@@ -1973,7 +3806,7 @@ class ResultDatabaseService {
       studentName: string;
       branchCode: StudentBranchCode;
       batchName: string;
-      semester: number;
+      semester: SemesterValue;
       academicYear: string;
       examMonthYear: string;
       admissionType: 'regular' | 'lateral_entry';
@@ -1981,36 +3814,83 @@ class ResultDatabaseService {
     }>;
     file: UploadedFile;
     adminUser: { id: string; name: string };
-  }): { autoLinked: number; matchedExisting: number; queuedForReview: number; attemptsAdded: number } {
+    forceReingest?: boolean;
+  }): {
+    autoLinked: number;
+    matchedExisting: number;
+    queuedForReview: number;
+    attemptsAdded: number;
+    attemptsUpdated: number;
+    attemptsSkippedDuplicate: number;
+    duplicateHandled: boolean;
+    message?: string;
+  } {
+    const duplicateFile = !data.forceReingest ? this.findUploadedFileByHash(data.file.fileHash) : undefined;
+    if (duplicateFile) {
+      const skippedTotal =
+        data.parsedStudents.reduce((acc, ps) => acc + ps.attempts.length, 0) ||
+        duplicateFile.recordsParsed ||
+        0;
+      return {
+        autoLinked: 0,
+        matchedExisting: 0,
+        queuedForReview: 0,
+        attemptsAdded: 0,
+        attemptsUpdated: 0,
+        attemptsSkippedDuplicate: skippedTotal,
+        duplicateHandled: true,
+        message: `Duplicate PDF "${data.file.fileName}" already ingested as "${duplicateFile.fileName}". Skipped ${skippedTotal} record(s).`,
+      };
+    }
+
     let autoLinked = 0;
     let matchedExisting = 0;
     let queuedForReview = 0;
     let attemptsAdded = 0;
+    let attemptsUpdated = 0;
+    let attemptsSkippedDuplicate = 0;
     const affectedStudentIds = new Set<string>();
 
-    // Ensure subjects exist without overwriting richer titles (and backfill from existing allocations/same code)
-    data.subjects.forEach((sub) => {
-      const existing = this.subjects.find((e) => e.code === sub.code && e.scheme === sub.scheme);
-      const richerName =
-        (sub.name && sub.name.toUpperCase() !== sub.code.toUpperCase() ? sub.name : '') ||
-        this.allocations.find((a) => a.subjectCode === sub.code && a.subjectName && a.subjectName.toUpperCase() !== sub.code.toUpperCase())?.subjectName ||
-        this.subjects.find((e) => e.code === sub.code && e.name && e.name.toUpperCase() !== e.code.toUpperCase())?.name ||
-        sub.name;
-      if (existing) {
-        if ((!existing.name || existing.name.toUpperCase() === existing.code.toUpperCase()) && richerName && richerName.toUpperCase() !== existing.code.toUpperCase()) {
-          existing.name = richerName;
+    // Ensure valid subjects exist without overwriting richer titles (and backfill from existing allocations/same code)
+    data.subjects
+      .filter((sub) => isValidKtuCourseCode(sub.code))
+      .forEach((sub) => {
+        const codeUpper = sub.code.trim().toUpperCase();
+        const normSubBranch = normalizeStoredBranchCode(sub.branchCode);
+        const existing = this.subjects.find((e) => e.code === codeUpper && e.scheme === sub.scheme);
+        const richerName =
+          (sub.name && sub.name.toUpperCase() !== codeUpper ? sub.name : '') ||
+          this.allocations.find((a) => a.subjectCode === codeUpper && a.subjectName && a.subjectName.toUpperCase() !== codeUpper)?.subjectName ||
+          this.subjects.find((e) => e.code === codeUpper && e.name && e.name.toUpperCase() !== codeUpper)?.name ||
+          sub.name;
+        const parsedSem = parseNumericSemester(sub.semester);
+        if (existing) {
+          if ((!existing.name || existing.name.toUpperCase() === existing.code.toUpperCase()) && richerName && richerName.toUpperCase() !== existing.code.toUpperCase()) {
+            existing.name = richerName;
+          }
+          if ((!existing.branchCode || existing.branchCode === 'UNASSIGNED') && normSubBranch !== 'UNASSIGNED') {
+            existing.branchCode = normSubBranch;
+          }
+          if (!isNumericSemester(parseNumericSemester(existing.semester)) && isNumericSemester(parsedSem)) {
+            existing.semester = parsedSem!;
+          }
+        } else {
+          this.subjects.push({
+            ...sub,
+            code: codeUpper,
+            semester: parsedSem ?? sub.semester,
+            branchCode: normSubBranch,
+            name: richerName,
+          });
         }
-      } else {
-        this.subjects.push({ ...sub, name: richerName });
-      }
-    });
+      });
 
     const pendingExcelStudents = () =>
       this.students.filter((s) => PENDING_REG_REGEX.test(s.registerNumber));
 
     data.parsedStudents.forEach((ps, idx) => {
       const regUpper = ps.registerNumber.trim().toUpperCase();
-      const detectedBranch = detectBranchFromRegNo(regUpper) || ps.branchCode || 'UNASSIGNED';
+      const detectedBranch = normalizeStoredBranchCode(ps.branchCode, regUpper);
       const detectedBatch = detectBatchFromRegNo(regUpper) || ps.batchName || 'Unassigned';
       const hasRealPdfName = Boolean(ps.studentName) && !isPlaceholderStudentName(ps.studentName);
 
@@ -2041,18 +3921,36 @@ class ResultDatabaseService {
         if ((!existingByReg.batchName || existingByReg.batchName === 'Unassigned') && detectedBatch !== 'Unassigned') {
           existingByReg.batchName = detectedBatch;
           if (existingByReg.status !== 'inactive') {
-            existingByReg.status = this.inferStudentStatus(detectedBatch);
+            existingByReg.status = this.inferStudentStatus(detectedBatch, existingByReg);
           }
         }
-        ps.attempts.forEach((att) => {
-          this.attempts.push({
-            ...att,
-            studentId: existingByReg.id,
-            registerNumber: existingByReg.registerNumber,
-            sourceFileId: data.file.id,
+        const regularMaps = this.buildRegularAttemptMaps();
+        ps.attempts
+          .filter((att) => isValidKtuCourseCode(att.subjectCode))
+          .forEach((att) => {
+            const codeUpper = att.subjectCode.trim().toUpperCase();
+            let attSem: SemesterValue = parseNumericSemester(att.semester) ?? 'Unknown';
+            if (!this.isRegularAttempt(att) && !isNumericSemester(parseNumericSemester(attSem))) {
+              attSem = this.resolveSupplementaryAttemptSemester(
+                { ...att, subjectCode: codeUpper, studentId: existingByReg.id, registerNumber: existingByReg.registerNumber },
+                existingByReg,
+                regularMaps
+              );
+            }
+            const op = this.upsertIdempotentAttempt(
+              {
+                ...att,
+                subjectCode: codeUpper,
+                semester: attSem,
+                studentId: existingByReg.id,
+                registerNumber: existingByReg.registerNumber,
+              },
+              data.file.id
+            );
+            if (op === 'added') attemptsAdded++;
+            else if (op === 'updated') attemptsUpdated++;
+            else attemptsSkippedDuplicate++;
           });
-          attemptsAdded++;
-        });
         affectedStudentIds.add(existingByReg.id);
         matchedExisting++;
         return;
@@ -2091,17 +3989,21 @@ class ResultDatabaseService {
           }
           matched.admissionType = ps.admissionType;
           if (matched.status !== 'inactive') {
-            matched.status = this.inferStudentStatus(matched.batchName);
+            matched.status = this.inferStudentStatus(matched.batchName, matched);
           }
 
           ps.attempts.forEach((att) => {
-            this.attempts.push({
-              ...att,
-              studentId: matched.id,
-              registerNumber: matched.registerNumber,
-              sourceFileId: data.file.id,
-            });
-            attemptsAdded++;
+            const op = this.upsertIdempotentAttempt(
+              {
+                ...att,
+                studentId: matched.id,
+                registerNumber: matched.registerNumber,
+              },
+              data.file.id
+            );
+            if (op === 'added') attemptsAdded++;
+            else if (op === 'updated') attemptsUpdated++;
+            else attemptsSkippedDuplicate++;
           });
           affectedStudentIds.add(matched.id);
 
@@ -2210,8 +4112,23 @@ class ResultDatabaseService {
       `Ingested ${data.file.fileName}: ${matchedExisting} existing, ${autoLinked} auto-linked, ${queuedForReview} sent to Match Review`
     );
 
-    this.saveToStorage();
-    return { autoLinked, matchedExisting, queuedForReview, attemptsAdded };
+    if (this.hasCyberMigrationIssues()) {
+      this.runAutomaticCyberMigrationIfNeeded('ingest');
+    }
+    if (this.hasDataAuditMigrationIssues()) {
+      this.runAutomaticDataAuditMigrationIfNeeded('ingest');
+    } else {
+      this.saveToStorage();
+    }
+    return {
+      autoLinked,
+      matchedExisting,
+      queuedForReview,
+      attemptsAdded,
+      attemptsUpdated,
+      attemptsSkippedDuplicate,
+      duplicateHandled: false,
+    };
   }
 
   public resolvePdfReviewLink(
@@ -2252,7 +4169,7 @@ class ResultDatabaseService {
       student.batchName = item.detectedBatch;
     }
     if (student.status !== 'inactive') {
-      student.status = this.inferStudentStatus(student.batchName);
+      student.status = this.inferStudentStatus(student.batchName, student);
     }
 
     // Re-point any attempts previously keyed on old studentId/regNo
@@ -2414,6 +4331,7 @@ class ResultDatabaseService {
     let updated = 0;
 
     data.operations.forEach((op, idx) => {
+      const normalizedOpBranch = normalizeStoredBranchCode(op.branchCode, op.registerNumber);
       if (op.type === 'update' && op.targetStudentId) {
         const existing = this.students.find((s) => s.id === op.targetStudentId);
         if (!existing) return;
@@ -2432,8 +4350,16 @@ class ResultDatabaseService {
         if (op.registerNumber && (!existing.registerNumber || existing.registerNumber.startsWith('PENDING-'))) {
           existing.registerNumber = op.registerNumber;
         }
-        if (op.branchCode && op.branchCode !== 'UNASSIGNED') existing.branchCode = op.branchCode;
+        if (normalizedOpBranch && normalizedOpBranch !== 'UNASSIGNED') existing.branchCode = normalizedOpBranch;
         if (op.batchName && op.batchName !== 'Unassigned') existing.batchName = op.batchName;
+        if (existing.status !== 'inactive') {
+          existing.status = this.inferStudentStatus(existing.batchName, {
+            id: existing.id,
+            name: existing.name,
+            registerNumber: existing.registerNumber,
+            admissionNumber: existing.admissionNumber || 'EXCEL',
+          });
+        }
 
         const newSnapshot = JSON.stringify({
           admissionNumber: existing.admissionNumber || null,
@@ -2475,10 +4401,18 @@ class ResultDatabaseService {
           registerNumber: effectiveRegNo,
           admissionNumber: cleanAdm || undefined,
           name: op.name,
-          branchCode: op.branchCode,
+          branchCode: normalizedOpBranch,
           batchName: op.batchName,
           admissionType: op.registerNumber?.startsWith('L') ? 'lateral_entry' : 'regular',
-          status: op.batchName === 'Unassigned' ? 'active' : this.inferStudentStatus(op.batchName),
+          status:
+            op.batchName === 'Unassigned'
+              ? 'active'
+              : this.inferStudentStatus(op.batchName, {
+                  id: studentId,
+                  name: op.name,
+                  registerNumber: effectiveRegNo,
+                  admissionNumber: cleanAdm || 'EXCEL',
+                }),
           currentCgpa: 0.0,
           totalBacklogs: 0,
           backlogsBySemester: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 },
@@ -2551,7 +4485,11 @@ class ResultDatabaseService {
       });
     }
 
-    this.saveToStorage();
+    if (this.hasCyberMigrationIssues()) {
+      this.runAutomaticCyberMigrationIfNeeded('ingest');
+    } else {
+      this.saveToStorage();
+    }
     return { created, updated };
   }
 
@@ -2872,6 +4810,30 @@ class ResultDatabaseService {
       }))
       .sort((a, b) => b.batchName.localeCompare(a.batchName));
 
+    const LEGACY_REMOVED_BRANCHES = new Set(['EEE', 'ECE']);
+    const legacyStudents = this.students
+      .filter((s) => LEGACY_REMOVED_BRANCHES.has(String(s.branchCode || '').toUpperCase()))
+      .map((s) => toSample(s, classifyStudent(s)));
+    const legacySubjects = this.subjects
+      .filter((s) => LEGACY_REMOVED_BRANCHES.has(String(s.branchCode || '').toUpperCase()))
+      .map((s) => ({
+        id: s.id,
+        code: s.code,
+        name: s.name,
+        semester: s.semester,
+        branchCode: String(s.branchCode || ''),
+      }));
+    const legacyTeachers = this.teachers
+      .filter((t) => LEGACY_REMOVED_BRANCHES.has(String(t.departmentCode || '').toUpperCase()))
+      .map((t) => ({
+        id: t.id,
+        ktuFacultyId: t.ktuFacultyId,
+        name: t.name,
+        departmentCode: t.departmentCode,
+        allocationCount: (allocCountByTeacher.get(t.id) || []).length,
+        issue: `Legacy branch ${t.departmentCode} (preserved for review)`,
+      }));
+
     return {
       generatedAt: new Date().toISOString(),
       totalStudents: this.students.length,
@@ -2900,6 +4862,11 @@ class ResultDatabaseService {
         missingKtuId: { count: missingKtuId.length, samples: missingKtuId.slice(0, 10) },
         wrongDepartment: { count: wrongDepartment.length, samples: wrongDepartment.slice(0, 10) },
         coursesWithNoTeacher: { count: coursesWithNoTeacher.length, samples: coursesWithNoTeacher.slice(0, 10) },
+      },
+      legacyBranchRecords: {
+        students: legacyStudents,
+        subjects: legacySubjects,
+        teachers: legacyTeachers,
       },
     };
   }
@@ -3473,7 +5440,7 @@ class ResultDatabaseService {
         });
       }
     });
-    return items.sort((a, b) => a.semester - b.semester || a.code.localeCompare(b.code));
+    return items.sort((a, b) => semesterSortKey(a.semester) - semesterSortKey(b.semester) || a.code.localeCompare(b.code));
   }
 
   public applySubjectNameBackfill(
@@ -3534,6 +5501,7 @@ class ResultDatabaseService {
       { batchName: string; total: number; currentlyActive: number; currentlyGraduated: number; targetStatus: 'active' | 'graduated'; affectedCount: number }
     >();
 
+    const excelIds = this.getExcelImportedStudentIdSet();
     this.students.forEach((s) => {
       const bNorm = normalizeFullBatchName(s.batchName);
       if (s.status === 'inactive') {
@@ -3541,7 +5509,11 @@ class ResultDatabaseService {
         return;
       }
       const targetStatus: 'active' | 'graduated' =
-        bNorm === 'Unassigned' || currentSet.has(bNorm) ? 'active' : 'graduated';
+        bNorm === 'Unassigned' ||
+        currentSet.has(bNorm) ||
+        (this.isExcelUploadedStudent(s, excelIds) && this.isWithin2020To2026OrCurrent(bNorm, currentSet))
+          ? 'active'
+          : 'graduated';
 
       const entry = batchMap.get(bNorm) || {
         batchName: bNorm,
@@ -3594,9 +5566,10 @@ class ResultDatabaseService {
     let updatedToActive = 0;
     let updatedToGraduated = 0;
 
+    const excelIds = this.getExcelImportedStudentIdSet();
     this.students.forEach((s) => {
       if (s.status === 'inactive') return;
-      const expected = this.inferStudentStatus(s.batchName);
+      const expected = this.inferStudentStatus(s.batchName, s, excelIds);
       if (s.status !== expected) {
         s.status = expected;
         if (expected === 'active') updatedToActive++;
@@ -3639,6 +5612,8 @@ class ResultDatabaseService {
 
     pendingExcel.forEach((p) => {
       const admMeta = parseAdmissionNumberMeta(p.admissionNumber);
+      const trailingDigitsOnly = !admMeta ? /(\d{1,4})$/.exec(String(p.admissionNumber || '').trim()) : null;
+      const fallbackSeqNum = admMeta?.seqNum ?? (trailingDigitsOnly ? parseInt(trailingDigitsOnly[1], 10) : null);
       const effectiveBranch =
         p.branchCode !== 'UNASSIGNED'
           ? p.branchCode
@@ -3666,10 +5641,21 @@ class ResultDatabaseService {
           }
         );
 
+        const regMeta = parseRegisterNumberMeta(pdfStu.registerNumber);
         const sameBranchOrUnassigned =
           effectiveBranch === 'UNASSIGNED' ||
           pdfStu.branchCode === 'UNASSIGNED' ||
           effectiveBranch === pdfStu.branchCode;
+        const normEffBatch = normalizeFullBatchName(effectiveBatch);
+        const normPdfBatch = normalizeFullBatchName(pdfStu.batchName);
+        const effStart = parseInt(normEffBatch.slice(0, 4), 10);
+        const pdfStart = parseInt(normPdfBatch.slice(0, 4), 10);
+        const isLateralPair = Boolean(admMeta?.isLateral || /^LNIE/i.test(pdfStu.registerNumber));
+        const batchMatches =
+          effectiveBatch === 'Unassigned' ||
+          pdfStu.batchName === 'Unassigned' ||
+          normEffBatch === normPdfBatch ||
+          (isLateralPair && !Number.isNaN(effStart) && !Number.isNaN(pdfStart) && effStart === pdfStart + 1);
 
         if (evalRes.matched || (sameBranchOrUnassigned && evalRes.score >= 0.48)) {
           evaluatedCandidates.push({
@@ -3685,18 +5671,115 @@ class ResultDatabaseService {
             reason: evalRes.reason,
             warning: evalRes.warning,
           });
+        } else if (
+          sameBranchOrUnassigned &&
+          batchMatches &&
+          fallbackSeqNum !== null &&
+          regMeta?.seqNum === fallbackSeqNum
+        ) {
+          const isPlaceholderLateral =
+            isPlaceholderStudentName(pdfStu.name) && /^LNIE/i.test(pdfStu.registerNumber);
+          evaluatedCandidates.push({
+            pdfStudentId: pdfStu.id,
+            registerNumber: pdfStu.registerNumber,
+            name: pdfStu.name,
+            branchCode: pdfStu.branchCode,
+            batchName: pdfStu.batchName,
+            attemptCount: attemptCountByStudent.get(pdfStu.id) || 0,
+            score: isPlaceholderLateral ? 0.65 : 0.72,
+            confidencePct: isPlaceholderLateral ? 65 : 72,
+            matchType: 'number_only',
+            reason: isPlaceholderLateral
+              ? `Lateral placeholder ${pdfStu.registerNumber} matches sequence #${String(fallbackSeqNum).padStart(3, '0')}`
+              : `Trailing sequence #${String(fallbackSeqNum).padStart(3, '0')} in ${pdfStu.branchCode} (${pdfStu.batchName})`,
+            warning: isPlaceholderLateral
+              ? 'Lateral-entry PDF placeholder — verify admission type before linking'
+              : 'Sequence number match — verify student name before linking',
+          });
+        } else if (sameBranchOrUnassigned && batchMatches && isPlaceholderStudentName(pdfStu.name) && /^LNIE/i.test(pdfStu.registerNumber)) {
+          evaluatedCandidates.push({
+            pdfStudentId: pdfStu.id,
+            registerNumber: pdfStu.registerNumber,
+            name: pdfStu.name,
+            branchCode: pdfStu.branchCode,
+            batchName: pdfStu.batchName,
+            attemptCount: attemptCountByStudent.get(pdfStu.id) || 0,
+            score: 0.45,
+            confidencePct: 45,
+            matchType: 'branch_only',
+            reason: `Unlinked lateral-entry PDF placeholder in ${pdfStu.branchCode} (${pdfStu.batchName})`,
+            warning: 'Verify lateral-entry status before linking',
+          });
         }
       });
 
       evaluatedCandidates.sort((a, b) => b.score - a.score || b.attemptCount - a.attemptCount);
+
+      // Lateral admission vs KTU lateral register numbers: KTU lateral reg nos start at 026+
+      // (e.g. LNIE22MC026/028/029) while college adm nos start at 001 (e.g. 22LMCTR 001).
+      const isExcelLateral = Boolean(admMeta?.isLateral || /PENDING-\d{2}L/i.test(p.registerNumber));
+      if (isExcelLateral) {
+        unlinkedPdfStudents.forEach((pdfStu) => {
+          const alreadyListed = evaluatedCandidates.some((c) => c.pdfStudentId === pdfStu.id);
+          const sameBranchOrUnassigned =
+            effectiveBranch === 'UNASSIGNED' ||
+            pdfStu.branchCode === 'UNASSIGNED' ||
+            effectiveBranch === pdfStu.branchCode;
+          const normEffBatch = normalizeFullBatchName(effectiveBatch);
+          const normPdfBatch = normalizeFullBatchName(pdfStu.batchName);
+          const effStart = parseInt(normEffBatch.slice(0, 4), 10);
+          const pdfStart = parseInt(normPdfBatch.slice(0, 4), 10);
+          const batchMatches =
+            effectiveBatch === 'Unassigned' ||
+            pdfStu.batchName === 'Unassigned' ||
+            normEffBatch === normPdfBatch ||
+            (!Number.isNaN(effStart) && !Number.isNaN(pdfStart) && (effStart === pdfStart + 1 || pdfStart === effStart + 1));
+
+          if (/^LNIE/i.test(pdfStu.registerNumber) && sameBranchOrUnassigned && batchMatches) {
+            if (!alreadyListed) {
+              evaluatedCandidates.push({
+                pdfStudentId: pdfStu.id,
+                registerNumber: pdfStu.registerNumber,
+                name: pdfStu.name,
+                branchCode: pdfStu.branchCode,
+                batchName: pdfStu.batchName,
+                attemptCount: attemptCountByStudent.get(pdfStu.id) || 0,
+                score: 0.70,
+                confidencePct: 70,
+                matchType: 'branch_only',
+                reason: `Lateral-entry PDF candidate ${pdfStu.registerNumber} in ${pdfStu.branchCode} (${pdfStu.batchName}; KTU lateral rolls start at 026)`,
+                warning: 'Select matching lateral register number from candidates',
+              });
+            }
+          }
+        });
+        // Boost existing branch_only lateral candidates to 0.70 and keep stable regNo sort on ties
+        evaluatedCandidates.forEach((c) => {
+          if (c.matchType === 'branch_only' && /^LNIE/i.test(c.registerNumber) && c.score < 0.70) {
+            c.score = 0.70;
+            c.confidencePct = 70;
+          }
+        });
+        evaluatedCandidates.sort(
+          (a, b) =>
+            b.score - a.score ||
+            b.attemptCount - a.attemptCount ||
+            a.registerNumber.localeCompare(b.registerNumber)
+        );
+      }
+
       const best = evaluatedCandidates[0] || null;
+      const lateralOnlyCount = evaluatedCandidates.filter(
+        (c) => c.matchType === 'branch_only' && /^LNIE/i.test(c.registerNumber)
+      ).length;
       const hasClearSuggestion = Boolean(
         best &&
           (best.matchType === 'exact_name' ||
             best.matchType === 'number_and_name' ||
             best.matchType === 'prefix_name' ||
             best.matchType === 'fuzzy_name' ||
-            best.matchType === 'number_only')
+            best.matchType === 'number_only' ||
+            (best.matchType === 'branch_only' && isExcelLateral && lateralOnlyCount === 1))
       );
 
       proposals.push({
@@ -3711,9 +5794,11 @@ class ResultDatabaseService {
         },
         status: hasClearSuggestion ? 'suggested' : 'manual_review',
         bestMatch: hasClearSuggestion ? best : null,
-        candidates: evaluatedCandidates.slice(0, 6),
+        candidates: evaluatedCandidates.slice(0, 8),
         statusNote: hasClearSuggestion
           ? best!.reason
+          : evaluatedCandidates.length > 0
+          ? `${evaluatedCandidates.length} lateral/branch candidate(s) available — confirm correct student`
           : 'Needs manual review — no clear match',
       });
     });
@@ -3767,7 +5852,7 @@ class ResultDatabaseService {
       excelStu.admissionType =
         realRegNo.startsWith('L') || admMeta?.isLateral ? 'lateral_entry' : excelStu.admissionType;
       if (excelStu.status !== 'inactive') {
-        excelStu.status = this.inferStudentStatus(excelStu.batchName);
+        excelStu.status = this.inferStudentStatus(excelStu.batchName, excelStu);
       }
 
       // Repoint ALL ResultAttempts from both records to excelStu & realRegNo
@@ -3820,46 +5905,188 @@ class ResultDatabaseService {
     return { ok: true, data: { linkedCount, attemptsPreserved, backupFile } };
   }
 
-  // --- Aggregation Engines for the 5 Templates ---
+  private getCanonicalReportContext() {
+    const attemptCounts = new Map<string, number>();
+    this.attempts.forEach((a) => {
+      attemptCounts.set(a.studentId, (attemptCounts.get(a.studentId) || 0) + 1);
+    });
+
+    const byReg = new Map<string, Student[]>();
+    for (const s of this.students) {
+      const regUpper = String(s.registerNumber || '').trim().toUpperCase();
+      if (!regUpper || PENDING_REG_REGEX.test(regUpper)) continue;
+      const list = byReg.get(regUpper) || [];
+      list.push(s);
+      byReg.set(regUpper, list);
+    }
+
+    const canonicalStudents: Student[] = [];
+    const canonicalByStudentId = new Map<string, Student>();
+    const canonicalByReg = new Map<string, Student>();
+
+    byReg.forEach((members, regUpper) => {
+      const ranked =
+        members.length === 1
+          ? members
+          : [...members].sort((a, b) => {
+              const aRealName = a.name && !isPlaceholderStudentName(a.name) ? 1 : 0;
+              const bRealName = b.name && !isPlaceholderStudentName(b.name) ? 1 : 0;
+              if (aRealName !== bRealName) return bRealName - aRealName;
+              const aAdm = a.admissionNumber && a.admissionNumber.trim() ? 1 : 0;
+              const bAdm = b.admissionNumber && b.admissionNumber.trim() ? 1 : 0;
+              if (aAdm !== bAdm) return bAdm - aAdm;
+              const aAtt = attemptCounts.get(a.id) || 0;
+              const bAtt = attemptCounts.get(b.id) || 0;
+              return bAtt - aAtt;
+            });
+
+      const keeper = ranked[0];
+      const regBranch = detectBranchFromRegNo(regUpper);
+      const effectiveKeeper: Student =
+        regBranch && keeper.branchCode !== regBranch
+          ? { ...keeper, branchCode: regBranch }
+          : keeper;
+
+      canonicalStudents.push(effectiveKeeper);
+      canonicalByReg.set(regUpper, effectiveKeeper);
+      members.forEach((m) => canonicalByStudentId.set(m.id, effectiveKeeper));
+    });
+
+    const resolveCanonicalStudent = (att: ResultAttempt): Student | undefined => {
+      const byId = canonicalByStudentId.get(att.studentId);
+      if (byId) return byId;
+      const regUpper = String(att.registerNumber || '').trim().toUpperCase();
+      if (regUpper) return canonicalByReg.get(regUpper);
+      return undefined;
+    };
+
+    return {
+      canonicalStudents,
+      canonicalByStudentId,
+      canonicalByReg,
+      resolveCanonicalStudent,
+    };
+  }
 
   // Template 1: Faculty Performance History
   public getFacultyPerformanceHistory(teacherId: string) {
     const teacher = this.teachers.find((t) => t.id === teacherId);
     if (!teacher) return null;
 
-    const teacherAllocations = this.allocations.filter((a) => a.teacherId === teacherId);
-    const historyRows = teacherAllocations.map((alloc, idx) => {
-      // Find all attempts in that academicYear, batch, semester, subjectCode
-      const subjectAttempts = this.attempts.filter(
-        (att) =>
-          att.subjectCode === alloc.subjectCode &&
-          att.semester === alloc.semester &&
-          att.academicYear === alloc.academicYear
+    const derivedDept = this.inferTeacherDepartmentFromAllocations(teacherId, teacher.departmentCode);
+    const cleanedTeacher: Teacher = {
+      ...teacher,
+      name: cleanCorruptedFacultyName(teacher.name) || teacher.name,
+      departmentCode: derivedDept,
+    };
+
+    const { canonicalStudents, resolveCanonicalStudent } = this.getCanonicalReportContext();
+
+    const teacherAllocations = this.allocations.filter(
+      (a) => a.teacherId === teacherId && isValidKtuCourseCode(a.subjectCode)
+    );
+    const seenCourseCohortKeys = new Set<string>();
+    const historyRows: Array<{
+      slNo: number;
+      batch: string;
+      ay: string;
+      courseCode: string;
+      courseName: string;
+      registered: number;
+      appeared: number;
+      absent: number;
+      pass: number;
+      fail: number;
+      withheld: number;
+      passWrtRegistered: number;
+      passWrtAppeared: number;
+      remarks: string;
+    }> = [];
+    const omittedCourses: string[] = [];
+
+    teacherAllocations.forEach((alloc) => {
+      const allocBatch = normalizeFullBatchName(alloc.batchName);
+      const allocBranch = this.resolveAllocationBranch(alloc);
+      const allocCode = alloc.subjectCode.trim().toUpperCase();
+      const allocSem = parseNumericSemester(alloc.semester) ?? alloc.semester;
+      const expectedAllocAy =
+        allocBatch !== 'Unassigned' && isNumericSemester(allocSem)
+          ? computeAcademicYearForBatchSem(allocBatch, allocSem) || normalizeAcademicYearFull(alloc.academicYear)
+          : normalizeAcademicYearFull(alloc.academicYear);
+
+      const dedupCohortKey = `${allocCode}|${allocBatch}|${allocSem}|${allocBranch}`;
+      if (seenCourseCohortKeys.has(dedupCohortKey)) return;
+      seenCourseCohortKeys.add(dedupCohortKey);
+
+      // Eligible canonical students for this allocation's batch + branch
+      const hasCohortRestriction =
+        allocBatch !== 'Unassigned' ||
+        (Boolean(allocBranch) && allocBranch !== 'UNASSIGNED' && allocBranch !== 'COMMON');
+      const cohortStudentIds = new Set(
+        canonicalStudents
+          .filter((s) => {
+            const batchOk = allocBatch === 'Unassigned' || normalizeFullBatchName(s.batchName) === allocBatch;
+            const branchOk =
+              !allocBranch ||
+              allocBranch === 'UNASSIGNED' ||
+              allocBranch === 'COMMON' ||
+              s.branchCode === allocBranch;
+            return batchOk && branchOk;
+          })
+          .map((s) => s.id)
       );
 
+      // Deduplicate attempts per canonical student (prefer regular sitting over supplementary)
+      const byStudent = new Map<string, ResultAttempt>();
+      this.attempts.forEach((att) => {
+        if (att.subjectCode.trim().toUpperCase() !== allocCode) return;
+        const attSemNorm = parseNumericSemester(att.semester) ?? att.semester;
+        if (allocSem !== 'Unknown' && attSemNorm !== allocSem) return;
+
+        const canonicalStu = resolveCanonicalStudent(att);
+        if (!canonicalStu) return;
+        if (hasCohortRestriction && !cohortStudentIds.has(canonicalStu.id)) return;
+
+        // When allocation has no batch restriction, filter by AY if known
+        if (allocBatch === 'Unassigned' && expectedAllocAy !== 'Unassigned') {
+          if (!academicYearsEqual(att.academicYear, expectedAllocAy)) return;
+        }
+
+        const prev = byStudent.get(canonicalStu.id);
+        if (!prev || (!this.isRegularAttempt(prev) && this.isRegularAttempt(att))) {
+          byStudent.set(canonicalStu.id, att);
+        }
+      });
+
+      const subjectAttempts = Array.from(byStudent.values());
       const registered = subjectAttempts.length;
+      if (registered === 0) {
+        omittedCourses.push(`${alloc.subjectCode} (${alloc.batchName})`);
+        return;
+      }
+
       const absent = subjectAttempts.filter((a) => a.grade === 'Absent').length;
       const appeared = registered - absent;
       const pass = subjectAttempts.filter((a) => a.isPass).length;
       const fail = subjectAttempts.filter((a) => a.grade === 'F' || a.grade === 'FE').length;
       const withheld = subjectAttempts.filter((a) => a.grade === 'TBP*').length;
 
-      const passWrtRegistered = registered > 0 ? Number(((pass / registered) * 100).toFixed(2)) : 0;
+      const passWrtRegistered = Number(((pass / registered) * 100).toFixed(2));
       const passWrtAppeared = appeared > 0 ? Number(((pass / appeared) * 100).toFixed(2)) : 0;
 
       const subjFallback = this.subjects.find(
-        (s) => s.code === alloc.subjectCode && s.name && s.name.toUpperCase() !== s.code.toUpperCase()
+        (s) => s.code.toUpperCase() === allocCode && s.name && s.name.toUpperCase() !== allocCode
       );
       const resolvedCourseName =
-        alloc.subjectName && alloc.subjectName.toUpperCase() !== alloc.subjectCode.toUpperCase()
-          ? alloc.subjectName
-          : subjFallback?.name || alloc.subjectName;
+        alloc.subjectName && alloc.subjectName.toUpperCase() !== allocCode
+          ? cleanCourseNameNoise(alloc.subjectName, allocCode)
+          : subjFallback?.name || KTU_STANDARD_SUBJECT_NAMES[allocCode] || alloc.subjectName;
 
-      return {
-        slNo: idx + 1,
-        batch: alloc.batchName,
-        ay: alloc.academicYear,
-        courseCode: alloc.subjectCode,
+      historyRows.push({
+        slNo: historyRows.length + 1,
+        batch: allocBatch,
+        ay: expectedAllocAy,
+        courseCode: allocCode,
         courseName: resolvedCourseName,
         registered,
         appeared,
@@ -3870,21 +6097,48 @@ class ResultDatabaseService {
         passWrtRegistered,
         passWrtAppeared,
         remarks: alloc.isQpSetter ? 'QP Setter' : 'Regular Evaluation',
-      };
+      });
     });
 
+    const omittedNoResultsCount = omittedCourses.length;
+    const omittedCourseNote =
+      omittedNoResultsCount > 0
+        ? `${omittedNoResultsCount} allocation(s) with no uploaded results omitted (${omittedCourses.slice(0, 4).join(', ')}${omittedNoResultsCount > 4 ? ', ...' : ''}).`
+        : '';
+
     return {
-      teacher,
+      teacher: cleanedTeacher,
       rows: historyRows,
+      omittedNoResultsCount,
+      omittedCourses,
+      omittedCourseNote,
     };
   }
 
   // Template 2: Supplementary Status (Backlog Tracker)
   public getSupplementaryStatus(batchName: string, branchCode?: string) {
-    let filteredStudents = this.students.filter((s) => s.batchName === batchName);
+    const targetBatchNorm = normalizeFullBatchName(batchName);
+    const branchOrder = new Map<string, number>(
+      BRANCH_DISPLAY_ORDER.map((b, idx) => [b.code, idx])
+    );
+
+    const { canonicalStudents } = this.getCanonicalReportContext();
+    let filteredStudents = canonicalStudents.filter(
+      (s) => normalizeFullBatchName(s.batchName) === targetBatchNorm
+    );
     if (branchCode) {
       filteredStudents = filteredStudents.filter((s) => s.branchCode === branchCode);
     }
+
+    filteredStudents.sort((a, b) => {
+      const aOrd = branchOrder.get(a.branchCode) ?? 99;
+      const bOrd = branchOrder.get(b.branchCode) ?? 99;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      return String(a.registerNumber || '').localeCompare(String(b.registerNumber || ''), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    });
 
     const rows = filteredStudents.map((student, idx) => {
       const s1 = student.backlogsBySemester[1] || 0;
@@ -3911,7 +6165,7 @@ class ResultDatabaseService {
         s7,
         s8,
         totalSupply,
-        totalCourses: student.totalCoursesRegistered || 8,
+        totalCourses: student.totalCoursesRegistered || 0,
         cgpa: student.currentCgpa,
       };
     });
@@ -3949,71 +6203,109 @@ class ResultDatabaseService {
 
   // Template 3: Program & Semester Wise Result Analysis
   public getProgramSemesterWise(academicYear: string) {
-    // Programs and Batch-Semester pairs matching official Nirmala College form (Photo 4)
-    const programs = [
+    const ayMatch = String(academicYear || '').match(/^(20\d{2})/);
+    const ayStart = ayMatch ? parseInt(ayMatch[1], 10) : 2025;
+    const fmtCohort = (admYr: number) => `${admYr}-${String(admYr + 4).slice(-2)}`;
+    const normalizeShortBatch = (val: string) =>
+      normalizeFullBatchName(val).replace(/^(\d{4})-(\d{2})(\d{2})$/, '$1-$3');
+
+    const threeCohortPairs = [
+      { batch: fmtCohort(ayStart), sems: ['S1', 'S2'] },
+      { batch: fmtCohort(ayStart - 1), sems: ['S3', 'S4'] },
+      { batch: fmtCohort(ayStart - 2), sems: ['S5', 'S6'] },
+    ];
+    const fourCohortPairs = [
+      ...threeCohortPairs,
+      { batch: fmtCohort(ayStart - 3), sems: ['S7', 'S8'] },
+    ];
+
+    const { canonicalStudents, resolveCanonicalStudent } = this.getCanonicalReportContext();
+    const s8CohortShort = fmtCohort(ayStart - 3);
+
+    // Pre-index regular attempts by (canonicalStudentId, numericSem) for fast exact lookup
+    const regularByStudentSem = new Map<string, Map<string, ResultAttempt>>();
+    this.attempts.forEach((a) => {
+      if (!this.isRegularAttempt(a)) return;
+      const semNum = parseNumericSemester(a.semester);
+      if (semNum === null) return;
+      const canonical = resolveCanonicalStudent(a);
+      if (!canonical) return;
+      const key = `${canonical.id}|${semNum}`;
+      const subjMap = regularByStudentSem.get(key) || new Map<string, ResultAttempt>();
+      subjMap.set(a.subjectCode.trim().toUpperCase(), a);
+      regularByStudentSem.set(key, subjMap);
+    });
+
+    // Check CS divisions strictly within this AY's cohorts
+    const activeCohortShorts = new Set(fourCohortPairs.map((c) => c.batch));
+    const csCohortStudents = canonicalStudents.filter(
+      (s) => s.branchCode === 'CS' && activeCohortShorts.has(normalizeShortBatch(s.batchName))
+    );
+    const hasCsDivisionData = csCohortStudents.some((s) => Boolean(normalizeCsDivision(s.division)));
+    const hasUnassignedCs = csCohortStudents.some((s) => !normalizeCsDivision(s.division));
+
+    const csProgramEntries: Array<{
+      name: string;
+      code: BranchCode;
+      division?: 'A Batch' | 'B Batch' | '__UNASSIGNED__';
+      batches: typeof fourCohortPairs;
+    }> = hasCsDivisionData
+      ? [
+          { name: 'Computer Science Engg A Batch', code: 'CS', division: 'A Batch', batches: fourCohortPairs },
+          { name: 'Computer Science Engg B Batch', code: 'CS', division: 'B Batch', batches: fourCohortPairs },
+          ...(hasUnassignedCs
+            ? [{ name: 'Computer Science Engg (Division Unassigned)', code: 'CS' as const, division: '__UNASSIGNED__' as const, batches: fourCohortPairs }]
+            : []),
+        ]
+      : [
+          {
+            name: 'Computer Science Engg (All Batches — Section data missing)',
+            code: 'CS',
+            batches: fourCohortPairs,
+          },
+        ];
+
+    const adHasFourth = canonicalStudents.some(
+      (s) => s.branchCode === 'AD' && normalizeShortBatch(s.batchName) === s8CohortShort
+    );
+    const cyHasFourth = canonicalStudents.some(
+      (s) => s.branchCode === 'CY' && normalizeShortBatch(s.batchName) === s8CohortShort
+    );
+
+    // Programs in canonical 6-program order (AD, CE, CS A/B or CS combined, CY, MC, ME)
+    const programs: Array<{
+      name: string;
+      code: BranchCode;
+      division?: 'A Batch' | 'B Batch' | '__UNASSIGNED__';
+      batches: typeof fourCohortPairs;
+    }> = [
       {
         name: 'Artificial Intelligence and Data Science',
         code: 'AD',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-        ],
+        batches: adHasFourth ? fourCohortPairs : threeCohortPairs,
       },
       {
         name: 'Civil Engg.',
         code: 'CE',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-          { batch: '2022-26', sems: ['S7', 'S8'] },
-        ],
+        batches: fourCohortPairs,
       },
+      ...csProgramEntries,
       {
-        name: 'Computer Science Engg A Batch',
-        code: 'CS',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-          { batch: '2022-26', sems: ['S7', 'S8'] },
-        ],
-      },
-      {
-        name: 'Computer Science Engg B Batch',
-        code: 'CS',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-          { batch: '2022-26', sems: ['S7', 'S8'] },
-        ],
-      },
-      {
-        name: 'Mechanical Engg.',
-        code: 'ME',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-          { batch: '2022-26', sems: ['S7', 'S8'] },
-        ],
+        name: 'Cyber Security',
+        code: 'CY',
+        batches: cyHasFourth ? fourCohortPairs : threeCohortPairs,
       },
       {
         name: 'Mechatronics',
         code: 'MC',
-        batches: [
-          { batch: '2025-29', sems: ['S1', 'S2'] },
-          { batch: '2024-28', sems: ['S3', 'S4'] },
-          { batch: '2023-27', sems: ['S5', 'S6'] },
-          { batch: '2022-26', sems: ['S7', 'S8'] },
-        ],
+        batches: fourCohortPairs,
+      },
+      {
+        name: 'Mechanical Engg.',
+        code: 'ME',
+        batches: fourCohortPairs,
       },
     ];
-
-    const normalizeShortBatch = (val: string) =>
-      val.replace(/^(\d{4})-(\d{2})(\d{2})$/, '$1-$3');
 
     let slNo = 1;
     let totalCollegeReg = 0;
@@ -4030,27 +6322,29 @@ class ResultDatabaseService {
       }> = [];
 
       prog.batches.forEach((b) => {
-        const studentsInBatch = this.students.filter(
-          (s) => s.branchCode === prog.code && normalizeShortBatch(s.batchName) === b.batch
-        );
-        const batchStuIds = new Set(studentsInBatch.map((s) => s.id));
+        const studentsInBatch = canonicalStudents.filter((s) => {
+          if (s.branchCode !== prog.code) return false;
+          if (normalizeShortBatch(s.batchName) !== b.batch) return false;
+          if (prog.division === 'A Batch' || prog.division === 'B Batch') {
+            return normalizeCsDivision(s.division) === prog.division;
+          }
+          if (prog.division === '__UNASSIGNED__') {
+            return !normalizeCsDivision(s.division);
+          }
+          return true;
+        });
+
         b.sems.forEach((sem) => {
           const curSl = slNo++;
           const semNum = parseInt(sem.replace(/[^0-9]/g, ''), 10) || 1;
-          const semAttempts = this.attempts.filter(
-            (a) => batchStuIds.has(a.studentId) && a.semester === semNum && a.attemptType === 'regular'
-          );
-          const attemptsByStu = new Map<string, ResultAttempt[]>();
-          semAttempts.forEach((a) => {
-            const list = attemptsByStu.get(a.studentId) || [];
-            list.push(a);
-            attemptsByStu.set(a.studentId, list);
-          });
-
-          const registered = attemptsByStu.size;
+          let registered = 0;
           let passed = 0;
-          attemptsByStu.forEach((list) => {
-            if (list.length > 0 && list.every((a) => a.isPass)) {
+          studentsInBatch.forEach((stu) => {
+            const subjMap = regularByStudentSem.get(`${stu.id}|${semNum}`);
+            if (!subjMap || subjMap.size === 0) return;
+            registered++;
+            const list = Array.from(subjMap.values());
+            if (list.every((a) => a.isPass)) {
               passed++;
             }
           });
@@ -4093,26 +6387,36 @@ class ResultDatabaseService {
     };
   }
 
-  // Template 4: Graduation Statistics (S8 Registered vs Zero Supply)
+  // Template 4: Graduation Statistics (S8 Regular Registered vs Zero Supply, contiguous batches from 2012-2016)
   public getGraduationStatistics() {
-    const historicalBatches = [
-      '2012-2016',
-      '2013-2017',
-      '2014-2018',
-      '2015-2019',
-      '2016-2020',
-      '2019-2023',
-      '2020-2024',
-      '2021-2025',
-      '2022-2026',
-    ];
+    const { canonicalStudents, resolveCanonicalStudent } = this.getCanonicalReportContext();
+    const s8RegularStudentIds = new Set<string>();
+    this.attempts.forEach((a) => {
+      if (!this.isRegularAttempt(a) || parseNumericSemester(a.semester) !== 8) return;
+      const canonical = resolveCanonicalStudent(a);
+      if (canonical) s8RegularStudentIds.add(canonical.id);
+    });
+
+    let maxS8AdmYear = 2022;
+    canonicalStudents.forEach((s) => {
+      if (!s8RegularStudentIds.has(s.id)) return;
+      const m = normalizeFullBatchName(s.batchName).match(/^(20\d{2})-/);
+      if (m) {
+        const y = parseInt(m[1], 10);
+        if (y > maxS8AdmYear) maxS8AdmYear = y;
+      }
+    });
+
+    const historicalBatches: string[] = [];
+    for (let admYr = 2012; admYr <= maxS8AdmYear; admYr++) {
+      historicalBatches.push(`${admYr}-${admYr + 4}`);
+    }
+
     const branchKeys: { label: string; code: string }[] = [
-      { label: 'Aartifical Intelligence & Data Science', code: 'AD' },
+      { label: 'Artificial Intelligence & Data Science', code: 'AD' },
       { label: 'Civil Engineering', code: 'CE' },
       { label: 'Computer Science', code: 'CS' },
       { label: 'Cyber Security', code: 'CY' },
-      { label: 'Electrical & Electronics Engineering', code: 'EEE' },
-      { label: 'Electronics & Communications Engineering', code: 'ECE' },
       { label: 'Mechatronics Engineering', code: 'MC' },
       { label: 'Mechanical Engineering', code: 'ME' },
     ];
@@ -4120,11 +6424,12 @@ class ResultDatabaseService {
     let slNo = 1;
     const rows = historicalBatches.map((batch) => {
       const branchStats = branchKeys.map((br) => {
-        const students = this.students.filter(
-          (s) => s.batchName === batch && s.branchCode === br.code
+        const studentsInBatch = canonicalStudents.filter(
+          (s) => normalizeFullBatchName(s.batchName) === batch && s.branchCode === br.code
         );
-        const registered = students.length;
-        const zeroSupply = students.filter((s) => s.totalBacklogs === 0).length;
+        const s8Registered = studentsInBatch.filter((s) => s8RegularStudentIds.has(s.id));
+        const registered = s8Registered.length;
+        const zeroSupply = s8Registered.filter((s) => s.totalBacklogs === 0).length;
         const gradPercent = registered > 0 ? Number(((zeroSupply / registered) * 100).toFixed(2)) : 0;
 
         return {
@@ -4164,48 +6469,150 @@ class ResultDatabaseService {
     batchName: string,
     academicYear: string
   ) {
-    const classStudents = this.students
-      .filter((s) => s.branchCode === branchCode && s.batchName === batchName)
-      .sort((a, b) => b.currentCgpa - a.currentCgpa);
+    const normBatch = normalizeFullBatchName(batchName);
+    const derivedAy = computeAcademicYearForBatchSem(normBatch, semester);
+    const effectiveAy =
+      academicYear && academicYear !== 'Unassigned'
+        ? normalizeAcademicYearFull(academicYear)
+        : derivedAy || 'Unassigned';
+
+    const { canonicalStudents, resolveCanonicalStudent } = this.getCanonicalReportContext();
+
+    // Strictly only students whose verified branch & batch match selected program & batch
+    const classStudents = canonicalStudents.filter((s) => {
+      const trueBranch = detectBranchFromRegNo(s.registerNumber) || s.branchCode;
+      return trueBranch === branchCode && normalizeFullBatchName(s.batchName) === normBatch;
+    });
     const classStudentIds = new Set(classStudents.map((s) => s.id));
 
-    const classAttemptSubjectCodes = new Set(
-      this.attempts
-        .filter((a) => a.semester === semester && classStudentIds.has(a.studentId))
-        .map((a) => a.subjectCode)
-    );
+    // Only regular attempts of the selected batch & semester with valid KTU course codes (excludes SUB9 junk)
+    const regularClassAttempts: Array<ResultAttempt & { canonicalStudentId: string }> = [];
+    this.attempts.forEach((a) => {
+      if (!this.isRegularAttempt(a)) return;
+      if (parseNumericSemester(a.semester) !== semester) return;
+      if (!isValidKtuCourseCode(a.subjectCode)) return;
+      const canonical = resolveCanonicalStudent(a);
+      if (!canonical || !classStudentIds.has(canonical.id)) return;
+      regularClassAttempts.push({ ...a, canonicalStudentId: canonical.id });
+    });
 
-    const subjectsInSem = this.subjects.filter(
-      (s) =>
-        s.semester === semester &&
-        (!s.branchCode || s.branchCode === 'UNASSIGNED' || s.branchCode === branchCode || classAttemptSubjectCodes.has(s.code))
-    );
+    const validAllocsInSem = this.allocations.filter((a) => {
+      if (!isValidKtuCourseCode(a.subjectCode)) return false;
+      if (parseNumericSemester(a.semester) !== semester) return false;
+      const ab = this.resolveAllocationBranch(a);
+      return ab === branchCode || ab === 'COMMON' || ab === 'UNASSIGNED';
+    });
 
-    // Filter allocations strictly by branch, batch, semester, and academic year
-    const exactAllocations = this.allocations.filter(
+    const allocAy = (a: TeacherAllocation): string => {
+      const abatch = normalizeFullBatchName(a.batchName);
+      const asem = parseNumericSemester(a.semester);
+      return abatch !== 'Unassigned' && asem !== null
+        ? computeAcademicYearForBatchSem(abatch, asem) || normalizeAcademicYearFull(a.academicYear)
+        : normalizeAcademicYearFull(a.academicYear);
+    };
+
+    const tier1Exact = validAllocsInSem.filter(
       (a) =>
-        a.semester === semester &&
-        a.academicYear === academicYear &&
-        a.branchCode === branchCode &&
-        a.batchName === batchName
+        normalizeFullBatchName(a.batchName) === normBatch &&
+        (effectiveAy === 'Unassigned' || academicYearsEqual(allocAy(a), effectiveAy))
     );
-    const branchSemAyFallback = this.allocations.filter(
-      (a) => a.semester === semester && a.academicYear === academicYear && a.branchCode === branchCode
+    const tier2Batch = validAllocsInSem.filter(
+      (a) => normalizeFullBatchName(a.batchName) === normBatch
     );
+    const tier3Ay = validAllocsInSem.filter(
+      (a) =>
+        normalizeFullBatchName(a.batchName) === 'Unassigned' &&
+        (effectiveAy === 'Unassigned' || academicYearsEqual(allocAy(a), effectiveAy))
+    );
+
+    const relevantCodes = new Set<string>();
+    regularClassAttempts.forEach((a) => relevantCodes.add(a.subjectCode.trim().toUpperCase()));
+    if (relevantCodes.size === 0) {
+      tier1Exact.forEach((a) => relevantCodes.add(a.subjectCode.trim().toUpperCase()));
+    }
+    if (relevantCodes.size === 0) {
+      tier2Batch.forEach((a) => relevantCodes.add(a.subjectCode.trim().toUpperCase()));
+    }
+
+    const batchMeta = this.batches.find((b) => normalizeFullBatchName(b.name) === normBatch);
+    const targetScheme = batchMeta?.regulationScheme || '2019';
+
+    let subjectsInSem: Subject[] = [];
+    if (relevantCodes.size > 0) {
+      subjectsInSem = Array.from(relevantCodes)
+        .filter((c) => isValidKtuCourseCode(c))
+        .sort((a, b) => a.localeCompare(b))
+        .map((code) => {
+          const matchedSubj =
+            this.subjects.find((s) => s.code.toUpperCase() === code && s.scheme === targetScheme) ||
+            this.subjects.find((s) => s.code.toUpperCase() === code);
+          if (matchedSubj) return matchedSubj;
+          const allocTitle =
+            this.allocations.find(
+              (a) => a.subjectCode.toUpperCase() === code && a.subjectName && a.subjectName.toUpperCase() !== code
+            )?.subjectName || KTU_STANDARD_SUBJECT_NAMES[code] || code;
+          return {
+            id: `sub_${code}`,
+            code,
+            name: allocTitle,
+            semester,
+            credits: code.includes('L') ? 1.0 : 4.0,
+            scheme: targetScheme,
+            isLab: code.includes('L'),
+            branchCode: branchCode as StudentBranchCode,
+          };
+        });
+    } else {
+      subjectsInSem = this.subjects
+        .filter(
+          (s) =>
+            isValidKtuCourseCode(s.code) &&
+            parseNumericSemester(s.semester) === semester &&
+            (s.branchCode === branchCode || s.branchCode === 'COMMON') &&
+            (!batchMeta?.regulationScheme || s.scheme === batchMeta.regulationScheme)
+        )
+        .sort((a, b) => a.code.localeCompare(b.code));
+    }
 
     const courseRows = subjectsInSem.map((subj, idx) => {
-      const alloc =
-        exactAllocations.find((a) => a.subjectCode === subj.code) ||
-        branchSemAyFallback.find((a) => a.subjectCode === subj.code);
-      const teacher = alloc ? this.teachers.find((t) => t.id === alloc.teacherId) : null;
-      const facultyName = teacher ? teacher.name : '';
+      const codeUpper = subj.code.trim().toUpperCase();
+      const pickAllocs = (pool: TeacherAllocation[]) => {
+        const branchDirect = pool.filter(
+          (a) => a.subjectCode.trim().toUpperCase() === codeUpper && this.resolveAllocationBranch(a) === branchCode
+        );
+        if (branchDirect.length > 0) return branchDirect;
+        return pool.filter((a) => a.subjectCode.trim().toUpperCase() === codeUpper);
+      };
 
-      const subjectAttempts = this.attempts.filter(
-        (att) =>
-          att.subjectCode === subj.code &&
-          att.semester === semester &&
-          (classStudentIds.size === 0 ? false : classStudentIds.has(att.studentId))
-      );
+      let matchedAllocs = pickAllocs(tier1Exact);
+      if (matchedAllocs.length === 0) matchedAllocs = pickAllocs(tier2Batch);
+      if (matchedAllocs.length === 0) matchedAllocs = pickAllocs(tier3Ay);
+      if (matchedAllocs.length === 0) matchedAllocs = pickAllocs(validAllocsInSem);
+      const alloc = matchedAllocs[0];
+
+      const facultyNameByNorm = new Map<string, string>();
+      matchedAllocs.forEach((a) => {
+        const teacher = this.teachers.find((t) => t.id === a.teacherId);
+        if (!teacher) return;
+        const cleanName = cleanCorruptedFacultyName(teacher.name) || teacher.name;
+        const norm = normalizePersonName(cleanName) || cleanName.toLowerCase();
+        if (cleanName && !facultyNameByNorm.has(norm)) {
+          facultyNameByNorm.set(norm, cleanName);
+        }
+      });
+      const facultyName = Array.from(facultyNameByNorm.values())
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+        .join(', ');
+
+      // Deduplicate regular attempts 1 per student so registered <= classStudents.length
+      const perStudentAttempt = new Map<string, ResultAttempt>();
+      regularClassAttempts.forEach((att) => {
+        if (att.subjectCode.trim().toUpperCase() === codeUpper) {
+          perStudentAttempt.set(att.canonicalStudentId, att);
+        }
+      });
+      const subjectAttempts = Array.from(perStudentAttempt.values());
+
       const registered = subjectAttempts.length;
       const absent = subjectAttempts.filter((a) => a.grade === 'Absent').length;
       const appeared = registered - absent;
@@ -4217,17 +6624,22 @@ class ResultDatabaseService {
       const passApp = appeared > 0 ? Number(((pass / appeared) * 100).toFixed(2)) : 0;
 
       const fallbackTitle =
-        subj.name && subj.name.toUpperCase() !== subj.code.toUpperCase()
-          ? subj.name
-          : (alloc?.subjectName && alloc.subjectName.toUpperCase() !== subj.code.toUpperCase()
-              ? alloc.subjectName
+        subj.name && subj.name.toUpperCase() !== codeUpper
+          ? cleanCourseNameNoise(subj.name, codeUpper)
+          : (alloc?.subjectName && alloc.subjectName.toUpperCase() !== codeUpper
+              ? cleanCourseNameNoise(alloc.subjectName, codeUpper)
               : this.allocations.find(
-                  (a) => a.subjectCode === subj.code && a.subjectName && a.subjectName.toUpperCase() !== a.subjectCode.toUpperCase()
-                )?.subjectName || subj.name);
+                  (a) =>
+                    a.subjectCode.toUpperCase() === codeUpper &&
+                    a.subjectName &&
+                    a.subjectName.toUpperCase() !== codeUpper
+                )?.subjectName ||
+                KTU_STANDARD_SUBJECT_NAMES[codeUpper] ||
+                subj.name);
 
       return {
         slNo: idx + 1,
-        courseCode: subj.code,
+        courseCode: codeUpper,
         courseTitle: fallbackTitle,
         facultyAssigned: facultyName,
         registered,
@@ -4238,11 +6650,15 @@ class ResultDatabaseService {
         withheld,
         passWrtRegistered: passReg,
         passWrtAppeared: passApp,
-        remarks: alloc?.isQpSetter ? 'QP Setter' : '',
+        remarks: matchedAllocs.some((a) => a.isQpSetter) ? 'QP Setter' : '',
       };
     });
 
-    // Overall Performance Box & Backlog Distribution computed strictly from real data
+    const coursesWithoutAllocation = courseRows
+      .filter((r) => !r.facultyAssigned)
+      .map((r) => r.courseCode);
+
+    // Overall Performance Box & Backlog Distribution computed strictly from regular attempts of classStudents
     const backlogStatusCounts: Record<string, number> = {
       '0': 0,
       '1': 0,
@@ -4260,26 +6676,35 @@ class ResultDatabaseService {
     let totalAppearedClass = 0;
     let totalClearedAll = 0;
 
+    const topperCandidates: Array<{ name: string; sgpa: number; allPass: boolean }> = [];
+
     classStudents.forEach((stu) => {
-      const stuSemAttempts = this.attempts.filter(
-        (a) => a.studentId === stu.id && a.semester === semester
-      );
+      const stuSemAttempts = regularClassAttempts.filter((a) => a.canonicalStudentId === stu.id);
       if (stuSemAttempts.length === 0) return;
 
       totalRegisteredClass++;
       const allAbsent = stuSemAttempts.every((a) => a.grade === 'Absent');
       if (!allAbsent) totalAppearedClass++;
 
-      // Latest attempt per subject in this semester
+      // Deduplicated 1 per subjectCode
       const bySubj = new Map<string, ResultAttempt>();
-      stuSemAttempts
-        .slice()
-        .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-        .forEach((a) => bySubj.set(a.subjectCode, a));
+      stuSemAttempts.forEach((a) => bySubj.set(a.subjectCode.trim().toUpperCase(), a));
 
       let semFailCount = 0;
-      bySubj.forEach((att) => {
-        if (!att.isPass) semFailCount++;
+      let regPts = 0;
+      let regCreds = 0;
+      bySubj.forEach((att, codeUpper) => {
+        const sub =
+          this.subjects.find((sb) => sb.code.toUpperCase() === codeUpper && sb.scheme === targetScheme) ||
+          this.subjects.find((sb) => sb.code.toUpperCase() === codeUpper);
+        const credits = sub ? Number(sub.credits) : 4.0;
+        const info = this.getGradePointsForScheme(att.grade, targetScheme);
+        regCreds += credits;
+        if (info.isPass) {
+          regPts += info.points * credits;
+        } else {
+          semFailCount++;
+        }
       });
 
       if (semFailCount === 0) {
@@ -4291,24 +6716,28 @@ class ResultDatabaseService {
         backlogStatusCounts['8']++;
       }
       backlogStatusCounts.total++;
+
+      // Lateral-entry students did not sit S1/S2; also exclude anyone with zero regular credits in this sem
+      const isLateralOnS12 =
+        semester <= 2 &&
+        (stu.admissionType === 'lateral_entry' || /^L/i.test(String(stu.registerNumber || '')));
+      const exactSemSgpa = regCreds > 0 ? Number((regPts / regCreds).toFixed(2)) : 0;
+      if (!isLateralOnS12 && exactSemSgpa > 0) {
+        topperCandidates.push({
+          name: formatReportStudentName(stu),
+          sgpa: exactSemSgpa,
+          allPass: semFailCount === 0,
+        });
+      }
     });
 
     const classAllPassPercent =
       totalRegisteredClass > 0 ? Number(((totalClearedAll / totalRegisteredClass) * 100).toFixed(2)) : 0;
 
-    // Toppers strictly from actual students with attempts in this class/semester
-    const topperCandidates = classStudents
-      .map((s) => {
-        const sum = this.semesterSummaries.find(
-          (ss) => ss.studentId === s.id && ss.semester === semester
-        );
-        return {
-          name: formatReportStudentName(s),
-          sgpa: sum ? sum.effectiveSgpa : s.currentCgpa,
-        };
-      })
-      .filter((t) => t.sgpa > 0)
-      .sort((a, b) => b.sgpa - a.sgpa);
+    topperCandidates.sort((a, b) => {
+      if (a.allPass !== b.allPass) return a.allPass ? -1 : 1;
+      return b.sgpa - a.sgpa || a.name.localeCompare(b.name);
+    });
 
     const toppers = [0, 1, 2].map((idx) => ({
       rank: idx + 1,
@@ -4319,9 +6748,10 @@ class ResultDatabaseService {
     return {
       semester: `S${semester}`,
       program: programName,
-      ay: academicYear,
+      ay: effectiveAy,
       batch: batchName,
       courseRows,
+      coursesWithoutAllocation,
       overall: {
         registered: totalRegisteredClass,
         appeared: totalAppearedClass,
@@ -4537,11 +6967,21 @@ class ResultDatabaseService {
       const adm = String(payload.admissionNumber || '').trim();
       const name = String(payload.name || '').trim();
       const rawBranch = String(payload.branchCode || '').trim().toUpperCase();
-      const branchCode = (rawBranch || detectBranchFromRegNo(reg) || 'UNASSIGNED') as Student['branchCode'];
+      const branchCode = normalizeStoredBranchCode(rawBranch, reg);
       const division = String(payload.division || '').trim() || undefined;
       const batchName = String(payload.batchName || '').trim() || detectBatchFromRegNo(reg) || 'Unassigned';
       const admissionType = (String(payload.admissionType || 'regular') as Student['admissionType']);
-      const status = (String(payload.status || (batchName === 'Unassigned' ? 'active' : this.inferStudentStatus(batchName))) as StudentStatus);
+      const status = (String(
+        payload.status ||
+          (batchName === 'Unassigned'
+            ? 'active'
+            : this.inferStudentStatus(batchName, {
+                id: newId,
+                name,
+                registerNumber: reg,
+                admissionNumber: adm || undefined,
+              }))
+      ) as StudentStatus);
 
       if (!REG_NO_REGEX.test(reg) && !PENDING_REG_REGEX.test(reg)) {
         fieldErrors.registerNumber = 'Must match NIE##XX### (or PENDING-...)';
@@ -4590,7 +7030,7 @@ class ResultDatabaseService {
       const scheme = String(payload.scheme || '2019') as Subject['scheme'];
       const isLab = Boolean(payload.isLab);
       const rawBranch = String(payload.branchCode || '').trim().toUpperCase();
-      const branchCode = rawBranch ? (rawBranch as Subject['branchCode']) : undefined;
+      const branchCode = rawBranch ? normalizeStoredBranchCode(rawBranch) : undefined;
       const facultyId = String(payload.facultyId || '').trim();
 
       if (!COURSE_CODE_REGEX.test(code)) fieldErrors.code = 'Must match [A-Z]{3}[0-9]{3} (e.g. MAT101)';
@@ -4637,7 +7077,8 @@ class ResultDatabaseService {
     if (table === 'teachers') {
       const ktuFacultyId = String(payload.ktuFacultyId || '').trim().toUpperCase();
       const name = String(payload.name || '').trim();
-      const departmentCode = String(payload.departmentCode || '').trim().toUpperCase() as Teacher['departmentCode'];
+      const rawDept = String(payload.departmentCode || '').trim().toUpperCase();
+      const departmentCode = rawDept ? normalizeStoredBranchCode(rawDept) : 'UNASSIGNED';
       const contactNumber = String(payload.contactNumber || '').trim();
       const email = String(payload.email || '').trim();
 
@@ -4662,7 +7103,7 @@ class ResultDatabaseService {
     if (table === 'allocations') {
       const teacherId = String(payload.teacherId || '').trim();
       const subjectCode = String(payload.subjectCode || '').trim().toUpperCase();
-      const branchCode = String(payload.branchCode || '').trim().toUpperCase() as TeacherAllocation['branchCode'];
+      const branchCode = normalizeStoredBranchCode(String(payload.branchCode || '')) as TeacherAllocation['branchCode'];
       const batchName = String(payload.batchName || '').trim();
       const academicYear = String(payload.academicYear || '2025-2026').trim();
       const semester = Number(payload.semester);
@@ -4960,7 +7401,8 @@ class ResultDatabaseService {
         row.name = name;
         this.appendAudit(adminUser, 'UPDATE', 'students', id, field, oldName, name, `Updated student name`);
       } else if (field === 'branchCode') {
-        const branchCode = String(value || '').trim().toUpperCase() as Student['branchCode'];
+        const rawB = String(value || '').trim().toUpperCase();
+        const branchCode = normalizeStoredBranchCode(rawB, row.registerNumber);
         if (branchCode !== 'UNASSIGNED' && !this.branches.some((b) => b.code === branchCode)) return { ok: false, fieldErrors: { [field]: 'Invalid branch' } };
         if (branchCode === row.branchCode) return { ok: true, data: row };
         if (!skipUndoPush) this.pushUndoSnapshot(`Edit Student ${row.name}`);
@@ -5074,7 +7516,8 @@ class ResultDatabaseService {
         row.isLab = isLab;
         this.appendAudit(adminUser, 'UPDATE', 'subjects', id, field, oldVal, String(isLab), `Updated subject ${row.code} lab flag`);
       } else if (field === 'branchCode') {
-        const b = String(value || '').trim().toUpperCase();
+        const rawB = String(value || '').trim().toUpperCase();
+        const b = rawB ? normalizeStoredBranchCode(rawB) : '';
         const nextBranch = b ? (b as StudentBranchCode) : undefined;
         if (b && b !== 'UNASSIGNED' && !this.branches.some((br) => br.code === b)) {
           return { ok: false, fieldErrors: { [field]: 'Invalid branch' } };
@@ -5152,7 +7595,8 @@ class ResultDatabaseService {
         row.name = name;
         this.appendAudit(adminUser, 'UPDATE', 'teachers', id, field, oldVal, name, `Updated teacher name`);
       } else if (field === 'departmentCode') {
-        const dept = String(value || '').trim().toUpperCase() as Teacher['departmentCode'];
+        const rawDept = String(value || '').trim().toUpperCase();
+        const dept = (rawDept ? normalizeStoredBranchCode(rawDept) : 'UNASSIGNED') as Teacher['departmentCode'];
         if (dept !== 'UNASSIGNED' && !this.branches.some((b) => b.code === dept)) {
           return { ok: false, fieldErrors: { [field]: 'Invalid branch' } };
         }
@@ -5198,7 +7642,7 @@ class ResultDatabaseService {
         row.subjectName = subj.name;
         this.appendAudit(adminUser, 'UPDATE', 'teacher_subject_allocations', id, field, oldVal, code, `Changed allocated subject to ${code}`);
       } else if (field === 'branchCode') {
-        const code = String(value || '').trim().toUpperCase() as TeacherAllocation['branchCode'];
+        const code = normalizeStoredBranchCode(String(value || '')) as TeacherAllocation['branchCode'];
         if (!this.branches.some((b) => b.code === code)) return { ok: false, fieldErrors: { [field]: 'Invalid branch' } };
         if (code === row.branchCode) return { ok: true, data: row };
         if (!skipUndoPush) this.pushUndoSnapshot(`Edit Allocation ${row.subjectCode}`);

@@ -20,6 +20,11 @@ import {
   buildTemplate5Spec,
 } from '../../services/reportLayoutSpec';
 import { PrintSheetPreview } from '../reports/PrintSheetPreview';
+import {
+  computeAcademicYearForBatchSem,
+  formatAcademicYearShort,
+  normalizeAcademicYearFull,
+} from '../../services/ktuCourseUtils';
 import { FileDown } from 'lucide-react';
 
 export const PrincipalOfficeView: React.FC = () => {
@@ -31,19 +36,47 @@ export const PrincipalOfficeView: React.FC = () => {
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  const initialBatch = batches.some((b) => b.name === '2022-2026')
+    ? '2022-2026'
+    : batches[0]?.name || '2022-2026';
+
   // Parameter states
   const [t1TeacherId, setT1TeacherId] = useState<string>(() => teachers[0]?.id || '');
-  const [t2Batch, setT2Batch] = useState<string>(() =>
-    batches.some((b) => b.name === '2022-2026') ? '2022-2026' : batches[0]?.name || ''
-  );
+  const [t2Batch, setT2Batch] = useState<string>(initialBatch);
   const [t2Branch, setT2Branch] = useState<string>('');
   const [t3Ay, setT3Ay] = useState<string>('2025-26');
   const [t5Sem, setT5Sem] = useState<number>(1);
   const [t5Branch, setT5Branch] = useState<string>('ME');
-  const [t5Batch, setT5Batch] = useState<string>(() =>
-    batches.some((b) => b.name === '2022-2026') ? '2022-2026' : batches[0]?.name || ''
+  const [t5Batch, setT5Batch] = useState<string>(initialBatch);
+  const [t5Ay, setT5Ay] = useState<string>(
+    () => computeAcademicYearForBatchSem(initialBatch, 1) || '2022-2023'
   );
-  const [t5Ay, setT5Ay] = useState<string>('2022-2023');
+
+  // Build dynamic AY lists from existing batches & attempts while always including standard years
+  const allAyFullSet = new Set<string>(['2022-2023', '2023-2024', '2024-2025', '2025-2026']);
+  batches.forEach((b) => {
+    const m = b.name.match(/^(20\d{2})\s*[-–]\s*(20\d{2})$/);
+    if (m) {
+      const startY = parseInt(m[1], 10);
+      for (let offset = 0; offset < 4; offset++) {
+        allAyFullSet.add(`${startY + offset}-${startY + offset + 1}`);
+      }
+    }
+  });
+  dbService.getAttempts().forEach((a) => {
+    const norm = normalizeAcademicYearFull(a.academicYear);
+    if (norm && norm !== 'Unassigned') allAyFullSet.add(norm);
+  });
+  if (t5Ay) allAyFullSet.add(normalizeAcademicYearFull(t5Ay));
+
+  const t5AyOptions = Array.from(allAyFullSet)
+    .filter((ay) => /^20\d{2}-20\d{2}$/.test(ay))
+    .sort((a, b) => a.localeCompare(b));
+  const t3AyOptions = Array.from(
+    new Set([...t5AyOptions.map((ay) => formatAcademicYearShort(ay)), t3Ay])
+  )
+    .filter(Boolean)
+    .sort((a, b) => b.localeCompare(a));
 
   const activeTeacherId = teachers.some((t) => t.id === t1TeacherId)
     ? t1TeacherId
@@ -252,10 +285,11 @@ export const PrincipalOfficeView: React.FC = () => {
                 onChange={(e) => setT3Ay(e.target.value)}
                 className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
               >
-                <option value="2025-26">AY 2025-26</option>
-                <option value="2024-25">AY 2024-25</option>
-                <option value="2023-24">AY 2023-24</option>
-                <option value="2022-23">AY 2022-23</option>
+                {t3AyOptions.map((ayShort) => (
+                  <option key={ayShort} value={ayShort}>
+                    AY {ayShort}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -274,7 +308,12 @@ export const PrincipalOfficeView: React.FC = () => {
                 </label>
                 <select
                   value={t5Sem}
-                  onChange={(e) => setT5Sem(parseInt(e.target.value))}
+                  onChange={(e) => {
+                    const nextSem = parseInt(e.target.value, 10);
+                    setT5Sem(nextSem);
+                    const syncedAy = computeAcademicYearForBatchSem(t5Batch, nextSem);
+                    if (syncedAy) setT5Ay(syncedAy);
+                  }}
                   className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
@@ -308,7 +347,12 @@ export const PrincipalOfficeView: React.FC = () => {
                 </label>
                 <select
                   value={t5Batch}
-                  onChange={(e) => setT5Batch(e.target.value)}
+                  onChange={(e) => {
+                    const nextBatch = e.target.value;
+                    setT5Batch(nextBatch);
+                    const syncedAy = computeAcademicYearForBatchSem(nextBatch, t5Sem);
+                    if (syncedAy) setT5Ay(syncedAy);
+                  }}
                   className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
                 >
                   {batches.map((b) => (
@@ -328,10 +372,11 @@ export const PrincipalOfficeView: React.FC = () => {
                   onChange={(e) => setT5Ay(e.target.value)}
                   className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1.5 font-semibold text-slate-900 dark:text-slate-100"
                 >
-                  <option value="2022-2023">2022-2023</option>
-                  <option value="2023-2024">2023-2024</option>
-                  <option value="2024-2025">2024-2025</option>
-                  <option value="2025-2026">2025-2026</option>
+                  {t5AyOptions.map((ay) => (
+                    <option key={ay} value={ay}>
+                      {ay}
+                    </option>
+                  ))}
                 </select>
               </div>
             </>
@@ -349,7 +394,16 @@ export const PrincipalOfficeView: React.FC = () => {
                   </p>
                 );
               }
-              return <PrintSheetPreview spec={buildTemplate1Spec(t1Data)} />;
+              return (
+                <>
+                  {t1Data.omittedCourseNote && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
+                      {t1Data.omittedCourseNote}
+                    </p>
+                  )}
+                  <PrintSheetPreview spec={buildTemplate1Spec(t1Data)} />
+                </>
+              );
             }
             if (activeTemplate === 't2') {
               return <PrintSheetPreview spec={buildTemplate2Spec(t2Data)} />;
@@ -360,7 +414,16 @@ export const PrincipalOfficeView: React.FC = () => {
             if (activeTemplate === 't4') {
               return <PrintSheetPreview spec={buildTemplate4Spec({ batches: t4Data })} />;
             }
-            return <PrintSheetPreview spec={buildTemplate5Spec(t5Data)} />;
+            return (
+              <>
+                {t5Data.coursesWithoutAllocation && t5Data.coursesWithoutAllocation.length > 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mb-2">
+                    Faculty allocation missing for: {t5Data.coursesWithoutAllocation.join(', ')} (assign via Course Book or Allocations table).
+                  </p>
+                )}
+                <PrintSheetPreview spec={buildTemplate5Spec(t5Data)} />
+              </>
+            );
           })()}
         </div>
       </div>
