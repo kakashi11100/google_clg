@@ -59,15 +59,21 @@ const getBranchOptions = (): SelectOption[] => [
   { value: 'UNASSIGNED', label: 'UNASSIGNED' },
 ];
 
+const getSubjectBranchOptions = (): SelectOption[] => [...getBranchOptions()];
+
 const getSubjectOptions = (): SelectOption[] =>
   dbService.getSubjects().map((s) => ({ value: s.code, label: `${s.code} - ${s.name}` }));
 
 const getTeacherOptions = (): SelectOption[] =>
-  dbService.getTeachers().map((t) => ({ value: t.id, label: `${t.name} (${t.ktuFacultyId})` }));
+  [...dbService.getTeachers()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((t) => ({ value: t.id, label: `${t.name} (${t.ktuFacultyId})` }));
 
 const getSubjectFacultyOptions = (): SelectOption[] => [
   { value: '', label: '-- Unassigned --' },
-  ...dbService.getTeachers().map((t) => ({ value: t.id, label: `${t.name} (${t.ktuFacultyId})` })),
+  ...[...dbService.getTeachers()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((t) => ({ value: t.id, label: `${t.name} (${t.ktuFacultyId})` })),
 ];
 
 const getStudentOptions = (): SelectOption[] =>
@@ -111,13 +117,6 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         formatDisplay: (r) => String(r.registerNumber || ''),
       },
       {
-        key: 'admissionNumber',
-        label: 'Adm No',
-        sortable: true,
-        editable: false,
-        inputType: 'readonly',
-      },
-      {
         key: 'studentName',
         label: 'Student Name',
         sortable: true,
@@ -128,6 +127,13 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
             name: String(r.studentName || ''),
             registerNumber: String(r.registerNumber || ''),
           }),
+      },
+      {
+        key: 'admissionNumber',
+        label: 'Adm No (Opt)',
+        sortable: true,
+        editable: false,
+        inputType: 'readonly',
       },
       {
         key: 'subjectCode',
@@ -239,14 +245,6 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
     hasSemesterFilter: false,
     columns: [
       {
-        key: 'admissionNumber',
-        label: 'Admission No',
-        sortable: true,
-        editable: true,
-        inputType: 'text',
-        placeholder: 'ADM2022001',
-      },
-      {
         key: 'registerNumber',
         label: 'Register Number',
         sortable: true,
@@ -268,6 +266,14 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
             name: String(r.name || ''),
             registerNumber: String(r.registerNumber || ''),
           }),
+      },
+      {
+        key: 'admissionNumber',
+        label: 'Admission No (Optional)',
+        sortable: true,
+        editable: true,
+        inputType: 'text',
+        placeholder: 'Optional',
       },
       {
         key: 'branchCode',
@@ -526,7 +532,7 @@ export const TABLE_CONFIGS: Record<AdminTableName, TableConfig> = {
         bulkEditable: true,
         inputType: 'select',
         defaultCreateValue: 'UNASSIGNED',
-        getOptions: getBranchOptions,
+        getOptions: getSubjectBranchOptions,
       },
       {
         key: 'facultyId',

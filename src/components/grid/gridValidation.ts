@@ -79,10 +79,8 @@ export function validateTableCell(
         return `Duplicate register number ${reg}`;
       }
     } else if (field === 'admissionNumber') {
-      const adm = String(value ?? '').trim();
-      if (adm && others.some((s) => String(s.admissionNumber || '').toLowerCase() === adm.toLowerCase())) {
-        return `Duplicate admission number ${adm}`;
-      }
+      // Admission number is optional metadata and does not require uniqueness
+      return null;
     } else if (field === 'name') {
       if (!String(value ?? '').trim()) return 'Student name is required';
     } else if (field === 'branchCode') {
@@ -105,17 +103,26 @@ export function validateTableCell(
   }
 
   if (table === 'subjects') {
+    const normSubBranch = (val: unknown): string => {
+      const b = String(val ?? '').trim().toUpperCase();
+      return b || 'UNASSIGNED';
+    };
+    const isDupSubject = (code: string, branch: string, scheme: string) =>
+      others.some(
+        (s) =>
+          String(s.code || '').trim().toUpperCase() === code &&
+          normSubBranch(s.branchCode) === branch &&
+          String(s.scheme || '2019') === scheme
+      );
+
     if (field === 'code') {
       const code = String(value ?? '').trim().toUpperCase();
       if (!COURSE_CODE_REGEX.test(code)) return 'Must match [A-Z]{3}[0-9]{3} (e.g. MAT101)';
       const self = allDraftRows.find((r) => String(r.id) === String(rowId));
       const scheme = String(self?.scheme || '2019');
-      if (
-        others.some(
-          (s) => String(s.code || '').toUpperCase() === code && String(s.scheme || '2019') === scheme
-        )
-      ) {
-        return `Duplicate course code ${code} (${scheme})`;
+      const branch = normSubBranch(self?.branchCode);
+      if (isDupSubject(code, branch, scheme)) {
+        return `Duplicate course code ${code} for branch ${branch} (${scheme})`;
       }
     } else if (field === 'name') {
       if (!String(value ?? '').trim()) return 'Course name is required';
@@ -124,13 +131,30 @@ export function validateTableCell(
       if (!Number.isInteger(sem) || sem < 1 || sem > 8) return 'Semester must be 1-8';
     } else if (field === 'credits') {
       const cr = Number(value);
-      if (Number.isNaN(cr) || cr <= 0 || cr > 20) return 'Credits must be > 0';
+      if (Number.isNaN(cr) || cr < 0 || cr > 20) return 'Credits must be 0–20';
     } else if (field === 'scheme') {
-      if (!['2015', '2019', '2024'].includes(String(value))) return 'Invalid scheme';
+      const scheme = String(value);
+      if (!['2015', '2019', '2024'].includes(scheme)) return 'Invalid scheme';
+      const self = allDraftRows.find((r) => String(r.id) === String(rowId));
+      const code = String(self?.code || '').trim().toUpperCase();
+      const branch = normSubBranch(self?.branchCode);
+      if (code && isDupSubject(code, branch, scheme)) {
+        return `Duplicate course code ${code} for branch ${branch} (${scheme})`;
+      }
     } else if (field === 'branchCode') {
       const b = String(value ?? '').trim().toUpperCase();
+      if (b === 'COMMON') {
+        return 'Select an individual branch (COMMON is removed)';
+      }
       if (b && b !== 'UNASSIGNED' && !dbService.getBranches().some((br) => br.code === b)) {
         return 'Select a valid branch';
+      }
+      const self = allDraftRows.find((r) => String(r.id) === String(rowId));
+      const code = String(self?.code || '').trim().toUpperCase();
+      const scheme = String(self?.scheme || '2019');
+      const nextBranch = normSubBranch(b);
+      if (code && isDupSubject(code, nextBranch, scheme)) {
+        return `Duplicate course code ${code} for branch ${nextBranch} (${scheme})`;
       }
     } else if (field === 'facultyId') {
       const tid = String(value ?? '').trim();

@@ -19,9 +19,9 @@ import {
 import { BranchCode, StudentBranchCode } from '../types';
 
 export interface ColumnMapping {
-  admissionNumber: string;
-  studentName: string;
   registerNumber?: string;
+  studentName: string;
+  admissionNumber?: string;
   branch?: string;
   batch?: string;
 }
@@ -531,7 +531,9 @@ export function validateAndBuildPreview(
     const sheetName = rawEntry.sheetName;
     const rowNumber = rawEntry.excelRowNumber;
 
-    let admNo = getMappedCell(raw, mapping.admissionNumber, mapping.admissionNumber ? ADM_HEADER_ALIASES : undefined);
+    const admNo = mapping.admissionNumber
+      ? getMappedCell(raw, mapping.admissionNumber, ADM_HEADER_ALIASES)
+      : '';
     const studentName = getMappedCell(raw, mapping.studentName, NAME_HEADER_ALIASES).replace(/\s+/g, ' ');
     const rawRegNo = (mapping.registerNumber
       ? getMappedCell(raw, mapping.registerNumber, REG_HEADER_ALIASES)
@@ -567,17 +569,13 @@ export function validateAndBuildPreview(
 
     const errors: string[] = [];
 
-    if (!admNo && !rawRegNo) {
-      errors.push('Blank Admission / Register Number');
-    } else if (admNo) {
+    if (!rawRegNo && !admNo) {
+      errors.push('Blank Register Number (and no Admission No fallback)');
+    } else if (!rawRegNo && admNo) {
+      // Only enforce file-level Admission No uniqueness when Register Number is absent
       const admKey = admNo.toUpperCase();
       if (seenAdmNos.has(admKey)) {
-        // If row has a distinct Register Number, keep the student and scope/clear repeating serial/roll numbers across sheets
-        if (rawRegNo) {
-          admNo = `${admNo}-${sheetName.replace(/[^A-Za-z0-9]/g, '') || rowNumber}`;
-        } else {
-          errors.push(`Duplicate Admission/Roll No in file (first seen at ${seenAdmNos.get(admKey)})`);
-        }
+        errors.push(`Duplicate Admission/Roll No in file without Register No (first seen at ${seenAdmNos.get(admKey)})`);
       } else {
         seenAdmNos.set(admKey, `${sheetName} row #${rowNumber}`);
       }
@@ -669,27 +667,16 @@ export function validateAndBuildPreview(
     const bySeqMatch = seqBranchCandidates.length === 1 ? seqBranchCandidates[0] : undefined;
     const byReg = byRegDirect || bySeqMatch;
 
-    const byAdm = existingStudents.find(
-      (s) => s.admissionNumber && s.admissionNumber.toUpperCase() === admNo.toUpperCase()
-    );
+    const byAdm = admNo
+      ? existingStudents.find(
+          (s) =>
+            s.admissionNumber &&
+            s.admissionNumber.toUpperCase() === admNo.toUpperCase() &&
+            (!rawRegNo || s.registerNumber.startsWith('PENDING-'))
+        )
+      : undefined;
 
-    if (byReg && byAdm && byReg.id !== byAdm.id) {
-      const msg = `Conflict: Register No matches "${byReg.name}", but Admission No belongs to "${byAdm.name}"`;
-      rows.push({
-        sheetName,
-        rowNumber,
-        admissionNumber: admNo,
-        studentName,
-        registerNumber: rawRegNo,
-        branchCode,
-        batchName,
-        status: 'error',
-        reason: msg,
-        errors: [msg],
-      });
-      continue;
-    }
-
+    // Register Number is the canonical primary key: always prefer byReg over optional admissionNumber
     const directMatch = byReg || byAdm;
     if (directMatch) {
       const effectiveNewReg = rawRegNo || inferredRegNo || (bySeqMatch ? bySeqMatch.registerNumber : '');
@@ -699,10 +686,11 @@ export function validateAndBuildPreview(
           : directMatch.registerNumber;
       const nextBranch = inferredBranch || directMatch.branchCode;
       const nextBatch = inferredBatch || directMatch.batchName;
+      const nextAdm = admNo || directMatch.admissionNumber || '';
 
       const isIdentical =
         directMatch.name === studentName &&
-        (directMatch.admissionNumber || '') === admNo &&
+        (directMatch.admissionNumber || '') === nextAdm &&
         directMatch.registerNumber === nextRegNo &&
         directMatch.branchCode === nextBranch &&
         directMatch.batchName === nextBatch;
@@ -1045,7 +1033,7 @@ export async function downloadStudentListTemplate(): Promise<void> {
   const workbook = new ExcelJS.Workbook();
   const ws = workbook.addWorksheet('Student List');
 
-  const headers = ['Admission Number', 'Student Name', 'Register Number', 'Branch', 'Batch'];
+  const headers = ['Register Number', 'Student Name', 'Branch', 'Batch', 'Admission Number (Optional)'];
   const headerRow = ws.getRow(1);
   headers.forEach((h, i) => {
     const cell = headerRow.getCell(i + 1);
@@ -1063,9 +1051,9 @@ export async function downloadStudentListTemplate(): Promise<void> {
   headerRow.height = 24;
 
   const sampleRows = [
-    ['ADM2022001', 'ANTO P B', 'NIE22ME004', 'ME', '2022-2026'],
-    ['ADM2022002', 'ANANYA KRISHNA', 'NIE22CS010', 'CS', '2022-2026'],
-    ['22CS015', 'DEVADATHAN P', '', 'CS', '2022-2026'],
+    ['NIE22ME004', 'ANTO P B', 'ME', '2022-2026', ''],
+    ['NIE22CS010', 'ANANYA KRISHNA', 'CS', '2022-2026', 'ADM2022002'],
+    ['NIE22CS015', 'DEVADATHAN P', 'CS', '2022-2026', ''],
   ];
 
   sampleRows.forEach((rowData, idx) => {
@@ -1078,11 +1066,11 @@ export async function downloadStudentListTemplate(): Promise<void> {
   });
 
   ws.columns = [
-    { width: 22 },
-    { width: 30 },
     { width: 20 },
+    { width: 30 },
     { width: 14 },
     { width: 16 },
+    { width: 24 },
   ];
 
   const buffer = await workbook.xlsx.writeBuffer();

@@ -84,6 +84,7 @@ export type GradeLetter =
   | 'TBP*';
 
 export const VALID_EDITABLE_GRADES: GradeLetter[] = [
+  'S',
   'O',
   'A+',
   'A',
@@ -124,12 +125,20 @@ export interface ManagedUser {
   passwordUpdatedAt?: string;
 }
 
+export type SupplementarySemesterSource =
+  | 'regular_attempt'
+  | 'batch_mode'
+  | 'course_book'
+  | 'ktu_code_pattern'
+  | 'unknown';
+
 export interface ResultAttempt {
   id: string;
   studentId: string;
   registerNumber: string;
   subjectCode: string;
   semester: SemesterValue;
+  semesterSource?: SupplementarySemesterSource;
   academicYear: string;
   examMonthYear: string;
   attemptType: 'regular' | 'supplementary' | 'revaluation';
@@ -153,6 +162,8 @@ export interface Student {
   batchName: string;
   admissionType: 'regular' | 'lateral_entry';
   status: StudentStatus;
+  crossBatchResolution?: 'keep_stored' | 'unlink_reg_batch';
+  createdByFileName?: string;
   currentCgpa: number;
   totalBacklogs: number; // Active uncleared backlogs
   // Active backlogs per semester (S1 to S8)
@@ -240,11 +251,11 @@ export const KTU_SCHEME_2019: KTUSchemeDefinition = {
     'A+': { points: 9, isPass: true },
     'A': { points: 8.5, isPass: true },
     'B+': { points: 8, isPass: true },
-    'B': { points: 7, isPass: true },
-    'C+': { points: 6.5, isPass: true },
-    'C': { points: 6, isPass: true },
-    'D': { points: 5.5, isPass: true },
-    'P': { points: 5, isPass: true },
+    'B': { points: 7.5, isPass: true },
+    'C+': { points: 7, isPass: true },
+    'C': { points: 6.5, isPass: true },
+    'D': { points: 6, isPass: true },
+    'P': { points: 5.5, isPass: true },
     'F': { points: 0, isPass: false },
     'FE': { points: 0, isPass: false },
     'Absent': { points: 0, isPass: false },

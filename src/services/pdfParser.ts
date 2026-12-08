@@ -16,8 +16,10 @@ import {
 } from './db';
 import {
   KTU_STANDARD_SUBJECT_NAMES,
+  academicYearsEqual,
   computeAcademicYearForBatchSem,
   deriveAcademicYearFromExamSession,
+  getDefaultKtuCourseCredits,
   inferBranchFromCourseCode,
   isValidKtuCourseCode,
   normalizeAcademicYearFull,
@@ -311,113 +313,206 @@ function parseCourseBookText(
       ? '2015'
       : '2019';
 
-  // Extract slots e.g. Slot A Course Code MAT101 Course Name LINEAR ALGEBRA...
-  const slotBlocks = text.split(/Slot\s+[A-Z0-9]+/i);
+  // Extract slots e.g. Slot A Course Code MAT101 ... and handle multi-course / multi-part slots (e.g. Slot D Part I & II)
+  const slotBlocks = text.split(/\bSlot\s+[A-Z0-9]+\b/i);
 
-  slotBlocks.forEach((block) => {
-    const codeMatch = block.match(/Course Code\s*[:\-]?\s*([A-Z]{3}[0-9]{3})/i);
-    if (!codeMatch) return;
+  slotBlocks.forEach((slotBlock) => {
+    // Strip page break markers inside a slot (e.g. "Page No: 1 --- PAGE 2 ---") so split slots stay intact
+    const cleanSlot = slotBlock
+      .replace(/---\s*PAGE\s+\d+\s*---/gi, ' ')
+      .replace(/\bPage\s*No\s*:\s*\d+/gi, ' ');
 
-    const courseCode = codeMatch[1].trim().toUpperCase();
-    if (!isValidKtuCourseCode(courseCode)) return;
-    const nameMatch = block.match(
-      /Course Name\s*[:\-]?\s*([A-Za-z0-9\s\-&,\/\(\)\.']+?)(?=Name of Faculty|Contact Number|Email|Name and Year|Main Faculty|QP Setter|Faculty|Slot|Page No|$)/i
-    );
-    const rawCourseName = nameMatch ? nameMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const cleanedTitle = cleanCourseNameNoise(rawCourseName, courseCode);
-    const courseName =
-      cleanedTitle && cleanedTitle.toUpperCase() !== courseCode
-        ? cleanedTitle
-        : KTU_STANDARD_SUBJECT_NAMES[courseCode] || courseCode;
+    const courseSections = cleanSlot.split(/(?=\bCourse\s*Code\s*[:\-]?\s*[A-Z]{3}[0-9]{3}\b)/i);
 
-    // Faculty with KTU-F ID (allow PDF extraction spaces inside "(KTU- F38689)") OR fallback name without ID
-    const qpSegmentMatch = block.match(/\bQP\s*Setter\b[\s:\-\|]*(.+)$/i);
-    const facultySearchText = qpSegmentMatch ? qpSegmentMatch[1] : block;
-    const facultyWithIdMatch = facultySearchText.match(/([A-Za-z\.\s]{3,}?)\s*\(\s*K\s*T\s*U\s*-\s*F\s*([0-9\s]+)\)/i);
-    const facultyNoIdMatch = !facultyWithIdMatch
-      ? facultySearchText.match(/(?:QP\s*Setter|Name of Faculty)?\s*[:\-]?\s*([A-Za-z\.\s]{3,}?)(?=\d[\d\s]{8,}\d|[a-zA-Z0-9._\-\s]+@|Course|Slot|Page No|$)/i)
-      : null;
+    courseSections.forEach((block) => {
+      const codeMatch = block.match(/\bCourse\s*Code\s*[:\-]?\s*([A-Z]{3}[0-9]{3})\b/i);
+      if (!codeMatch) return;
 
-    const rawPhoneMatch = block.match(/(?:Contact\s*Number\s*[:\-]?\s*)?([0-9][0-9\s]{8,12}[0-9])/i);
-    const phone = rawPhoneMatch ? rawPhoneMatch[1].replace(/\s+/g, '') : '';
-    const rawEmailMatch = block.match(/([a-zA-Z0-9._-]+(?:\s+[a-zA-Z0-9._-]+)?@[a-zA-Z0-9._-\s]+\.[a-zA-Z0-9._-\s]+)/);
-    const email = rawEmailMatch ? rawEmailMatch[1].replace(/\s+/g, '') : '';
+      const courseCode = codeMatch[1].trim().toUpperCase();
+      if (!isValidKtuCourseCode(courseCode)) return;
 
-    const resolvedMeta = resolveSubjectSemesterAndBranch(courseCode, {
-      headerSemester: semester,
-      allocationBranch: branchCode,
-    });
+      const nameMatch = block.match(
+        /\bCourse\s*Name\s*[:\-]?\s*([A-Za-z0-9\s\-&,\/\(\)\.']+?)(?=Name of Faculty|Contact Number|Email|Name and Year|Main Faculty|QP Setter|Course Code|Slot|$)/i
+      );
+      let rawCourseName = nameMatch ? nameMatch[1].replace(/\s+/g, ' ').trim() : '';
+      // Strip multi-part module labels e.g. "-Part I-BASICS OF ELECTRICAL" or "-Part II-BASICS OF ELECTRONICS"
+      rawCourseName = rawCourseName.replace(/\s*-\s*Part\s+[IVX0-9]+\s*-\s*.*$/i, '').trim();
+      const cleanedTitle = cleanCourseNameNoise(rawCourseName, courseCode);
+      const courseName =
+        cleanedTitle && cleanedTitle.toUpperCase() !== courseCode
+          ? cleanedTitle
+          : KTU_STANDARD_SUBJECT_NAMES[courseCode] || courseCode;
 
-    if (!seenSubjectCodes.has(courseCode)) {
-      seenSubjectCodes.add(courseCode);
-      subjects.push({
-        id: `sub_${courseCode}`,
-        code: courseCode,
-        name: courseName,
-        semester: resolvedMeta.semester,
-        credits: courseCode.includes('L') ? 1.0 : 4.0,
-        scheme: schemeYear,
-        isLab: courseCode.includes('L'),
-        branchCode: resolvedMeta.branchCode,
+      const resolvedMeta = resolveSubjectSemesterAndBranch(courseCode, {
+        headerSemester: semester,
+        allocationBranch: branchCode,
       });
-    }
+      const subjectDedupeKey = `${courseCode}|${resolvedMeta.branchCode}`;
 
-    if (facultyWithIdMatch || facultyNoIdMatch) {
-      const rawFacultyName = (facultyWithIdMatch ? facultyWithIdMatch[1] : facultyNoIdMatch![1])
-        .replace(/\s+/g, ' ')
+      if (!seenSubjectCodes.has(subjectDedupeKey)) {
+        seenSubjectCodes.add(subjectDedupeKey);
+        subjects.push({
+          id:
+            resolvedMeta.branchCode !== 'UNASSIGNED'
+              ? `sub_${courseCode}_${resolvedMeta.branchCode}`
+              : `sub_${courseCode}`,
+          code: courseCode,
+          name: courseName,
+          semester: resolvedMeta.semester,
+          credits: getDefaultKtuCourseCredits(courseCode),
+          scheme: schemeYear,
+          isLab: courseCode.includes('L'),
+          branchCode: resolvedMeta.branchCode,
+        });
+      }
+
+      // Isolate table rows after QP Setter header (works across page breaks and single-line Test 3 formats)
+      const qpHeaderMatch = block.match(/\bQP\s*Setter\b[\s:\-\|]*/i);
+      const rawFacultySegment =
+        qpHeaderMatch && qpHeaderMatch.index !== undefined
+          ? block.slice(qpHeaderMatch.index + qpHeaderMatch[0].length)
+          : block.replace(/^[\s\S]*?\bCourse\s*Name\b[^\n]*/i, '');
+      const facultySearchText = rawFacultySegment
+        .replace(/Name\s+of\s+Faculty\s+Contact\s+Number\s+Email\s+Name\s+and\s+Year\s+of\s+Batch\s+Main\s+Faculty\s+QP\s*Setter/gi, ' ')
         .trim();
-      const facultyName = cleanCorruptedFacultyName(rawFacultyName);
-      if (!facultyName) return;
 
-      const ktuDigits = facultyWithIdMatch ? facultyWithIdMatch[2].replace(/\s+/g, '') : '';
-      const ktuId = facultyWithIdMatch
-        ? `KTU-F${ktuDigits}`
-        : `NO-ID-${normalizePersonName(facultyName).replace(/\s+/g, '_').slice(0, 14).toUpperCase()}`;
+      // Match EVERY faculty with KTU-F ID (supports wrapped "KT U-F...", spaces, and unicode dashes/replacement chars)
+      const ktuIdRegex = /([A-Za-z][A-Za-z.\s]{1,}?)\s*\(\s*K\s*T\s*U\s*[-–—−\uFFFD\s]*F\s*([0-9\s]+)\)/gi;
+      const ktuMatches = Array.from(facultySearchText.matchAll(ktuIdRegex));
 
-      const dedupeKey = facultyWithIdMatch
-        ? ktuId
-        : `NAME_${normalizePersonName(facultyName)}`;
+      const parsedFacultyEntries: Array<{
+        rawName: string;
+        ktuDigits: string;
+        hasKtuId: boolean;
+        tail: string;
+      }> = [];
 
-      const courseInferredBranch = inferBranchFromCourseCode(courseCode);
-
-      let teacher = teachersMap.get(dedupeKey);
-      if (!teacher) {
-        const teacherId = 't_' + (facultyWithIdMatch ? ktuId.replace(/[^a-zA-Z0-9]/g, '') : normalizePersonName(facultyName).replace(/\s+/g, '_'));
-        teacher = {
-          id: teacherId,
-          ktuFacultyId: ktuId,
-          name: facultyName,
-          departmentCode:
-            courseInferredBranch && courseInferredBranch !== 'COMMON'
-              ? courseInferredBranch
-              : branchCode,
-          contactNumber: phone,
-          email,
-        };
-        teachersMap.set(dedupeKey, teacher);
+      if (ktuMatches.length > 0) {
+        ktuMatches.forEach((m, idx) => {
+          const startTail = (m.index ?? 0) + m[0].length;
+          const endTail = idx + 1 < ktuMatches.length ? (ktuMatches[idx + 1].index ?? facultySearchText.length) : facultySearchText.length;
+          parsedFacultyEntries.push({
+            rawName: m[1],
+            ktuDigits: m[2].replace(/\s+/g, ''),
+            hasKtuId: true,
+            tail: facultySearchText.slice(startTail, endTail),
+          });
+        });
+      } else {
+        const facultyNoIdMatch = facultySearchText.match(
+          /^\s*[:\-]?\s*([A-Za-z.\s]{3,}?)(?=\d[\d\s]{8,}\d|[a-zA-Z0-9._\-\s]+@|Course|Slot|$)/i
+        );
+        if (facultyNoIdMatch) {
+          const startTail = (facultyNoIdMatch.index ?? 0) + facultyNoIdMatch[0].length;
+          parsedFacultyEntries.push({
+            rawName: facultyNoIdMatch[1],
+            ktuDigits: '',
+            hasKtuId: false,
+            tail: facultySearchText.slice(startTail),
+          });
+        }
       }
 
-      if (courseInferredBranch && courseInferredBranch !== 'COMMON') {
-        const list = teacherBranchCourseStats.get(dedupeKey) || [];
-        list.push(courseInferredBranch);
-        teacherBranchCourseStats.set(dedupeKey, list);
-      }
+      parsedFacultyEntries.forEach((entry) => {
+        const rawFacultyName = entry.rawName.replace(/\s+/g, ' ').trim();
+        const facultyName = cleanCorruptedFacultyName(rawFacultyName);
+        if (!facultyName) return;
 
-      allocations.push({
-        id: 'alloc_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-        teacherId: teacher.id,
-        subjectCode: courseCode,
-        subjectName: courseName,
-        branchCode,
-        batchName,
-        academicYear,
-        semester: resolvedMeta.semester,
-        isMainFaculty: true,
-        isQpSetter: true,
+        let tail = entry.tail.replace(/\s+/g, ' ').trim();
+
+        // 1. Extract phone (allowing wrapped spaces inside 9-11 digits) and remove it before scanning email
+        const phoneMatch = tail.match(/\b(\d[\d\s]{8,12}\d)\b/);
+        const phone = phoneMatch ? phoneMatch[1].replace(/\s+/g, '') : '';
+        if (phoneMatch && phoneMatch.index !== undefined) {
+          tail = (tail.slice(0, phoneMatch.index) + ' ' + tail.slice(phoneMatch.index + phoneMatch[0].length))
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+
+        // 2. Extract batch division + academic year + Main Faculty + QP Setter flags and remove before scanning email
+        let isMainFaculty = true;
+        let isQpSetter = false;
+        const batchTailMatch = tail.match(
+          /(?:^|\s)([A-Za-z0-9]{1,8})\s*\(\s*(20\d{2})\s*[-–—]\s*(20\d{2})\s*\)\s*(Yes|No)?(?:\s+(Yes|No))?\s*$/i
+        );
+        if (batchTailMatch && batchTailMatch.index !== undefined) {
+          if (batchTailMatch[4]) {
+            isMainFaculty = batchTailMatch[4].toLowerCase() === 'yes';
+          }
+          if (batchTailMatch[5]) {
+            isQpSetter = batchTailMatch[5].toLowerCase() === 'yes';
+          }
+          tail = tail.slice(0, batchTailMatch.index).trim();
+        } else {
+          const flagsOnlyMatch = tail.match(/\b(Yes|No)(?:\s+(Yes|No))?\s*$/i);
+          if (flagsOnlyMatch && flagsOnlyMatch.index !== undefined) {
+            isMainFaculty = flagsOnlyMatch[1].toLowerCase() === 'yes';
+            if (flagsOnlyMatch[2]) isQpSetter = flagsOnlyMatch[2].toLowerCase() === 'yes';
+            tail = tail.slice(0, flagsOnlyMatch.index).trim();
+          }
+        }
+
+        // 3. Reassemble email safely across wrapped line-break spaces (e.g. "sreelekha.nice @nirmalacolle ge.edu.in")
+        let email = '';
+        if (tail.includes('@')) {
+          const compacted = tail.replace(/\s+/g, '');
+          const cleanEmailMatch = compacted.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/i);
+          if (cleanEmailMatch) email = cleanEmailMatch[0];
+        }
+
+        const ktuId = entry.hasKtuId
+          ? `KTU-F${entry.ktuDigits}`
+          : `NO-ID-${normalizePersonName(facultyName).replace(/\s+/g, '_').slice(0, 14).toUpperCase()}`;
+
+        const dedupeKey = entry.hasKtuId ? ktuId : `NAME_${normalizePersonName(facultyName)}`;
+        const courseInferredBranch = inferBranchFromCourseCode(courseCode);
+
+        let teacher = teachersMap.get(dedupeKey);
+        if (!teacher) {
+          const teacherId =
+            't_' +
+            (entry.hasKtuId
+              ? ktuId.replace(/[^a-zA-Z0-9]/g, '')
+              : normalizePersonName(facultyName).replace(/\s+/g, '_'));
+          teacher = {
+            id: teacherId,
+            ktuFacultyId: ktuId,
+            name: facultyName,
+            departmentCode:
+              courseInferredBranch && courseInferredBranch !== 'COMMON'
+                ? courseInferredBranch
+                : branchCode,
+            contactNumber: phone,
+            email,
+          };
+          teachersMap.set(dedupeKey, teacher);
+        } else {
+          if (!teacher.contactNumber && phone) teacher.contactNumber = phone;
+          if (!teacher.email && email) teacher.email = email;
+        }
+
+        if (courseInferredBranch && courseInferredBranch !== 'COMMON') {
+          const list = teacherBranchCourseStats.get(dedupeKey) || [];
+          list.push(courseInferredBranch);
+          teacherBranchCourseStats.set(dedupeKey, list);
+        }
+
+        allocations.push({
+          id: `alloc_${Date.now()}_${recordCount}_${Math.random().toString(36).substring(2, 6)}`,
+          teacherId: teacher.id,
+          subjectCode: courseCode,
+          subjectName: courseName,
+          branchCode,
+          batchName,
+          academicYear,
+          semester: resolvedMeta.semester,
+          isMainFaculty,
+          isQpSetter,
+        });
+
+        recordCount++;
       });
-
-      recordCount++;
-    }
+    });
   });
 
   // Refine each teacher's departmentCode using majority of branch-specific courses they teach
@@ -487,7 +582,7 @@ function parseGradeCardText(
   const warnings: string[] = [];
   const subjects: Subject[] = [];
 
-  const branchMatch = text.match(/Branch\s*:\s*([A-Za-z\s&]+?)(?:Semester|Sem|$)/i);
+  const branchMatch = text.match(/Branch\s*:\s*([A-Za-z\s&\(\)\/\-\.]+?)(?:Semester|Sem|$)/i);
   const branchCode: StudentBranchCode =
     detectBranchFromHeaderText(branchMatch ? branchMatch[1].trim() : '') ||
     detectBranchFromHeaderText(fileName) ||
@@ -511,12 +606,15 @@ function parseGradeCardText(
   const extractedTitles = extractSubjectTitlesFromText(text);
 
   // Student rows pattern: NIE22ME004-ANTO P B F F F F P B C 2.0 2.0 0.82 0.82
+  // Negative lookahead prevents a malformed row from bleeding across a space-joined page into the next student
   const VALID_GRADE_OR_DASH_RE = /^(?:O|S|A\+|A|B\+|B|C\+|C|D|P|FE|F|AB|Absent|TBP\*?|-|--)$/i;
   const studentRowRegex =
-    /(L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4})-([^\r\n]+?)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)/g;
+    /(L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4})-((?:(?!L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4}-)[^\r\n])+?)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)\s+([0-9]+\.[0-9]+)/g;
 
-  // Detect course codes from header; only use S1 default set when semester === 1 and header has fewer than 3 codes
-  const headerCourseMatches = Array.from(text.slice(0, 3000).matchAll(/\b([A-Z]{3}[0-9]{3})\b/g)).map((m) =>
+  // Detect course codes from the header/legend before the first student row
+  const firstStudentIdx = text.search(/L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4}-/i);
+  const headerSlice = firstStudentIdx > 0 ? text.slice(0, firstStudentIdx) : text.slice(0, 4000);
+  const headerCourseMatches = Array.from(headerSlice.matchAll(/\b([A-Z]{3}[0-9]{3})\b/g)).map((m) =>
     m[1].toUpperCase()
   );
   const uniqueHeaderCodes = Array.from(new Set(headerCourseMatches)).filter((c) => isValidKtuCourseCode(c));
@@ -540,6 +638,7 @@ function parseGradeCardText(
   }> = [];
 
   const seenCodes = new Set<string>();
+  const subjectBranchesSeen = new Map<string, Set<StudentBranchCode>>();
   let match;
   let recordsCount = 0;
 
@@ -608,6 +707,11 @@ function parseGradeCardText(
         isPass: normalizedGrade !== 'F' && normalizedGrade !== 'FE' && normalizedGrade !== 'Absent' && normalizedGrade !== 'TBP*',
       };
       seenCodes.add(code);
+      const gcBranchSet = subjectBranchesSeen.get(code) || new Set<StudentBranchCode>();
+      if (detectedBranch !== 'UNASSIGNED' && detectedBranch !== 'COMMON') {
+        gcBranchSet.add(detectedBranch);
+      }
+      subjectBranchesSeen.set(code, gcBranchSet);
 
       const subjMeta = resolveSubjectSemesterAndBranch(code, {
         headerSemester: semester,
@@ -629,7 +733,7 @@ function parseGradeCardText(
         grade: normalizedGrade,
         gradePoint: schemeInfo.points,
         isPass: schemeInfo.isPass,
-        earnedCredits: schemeInfo.isPass ? (code.includes('L') ? 1.0 : 4.0) : 0,
+        earnedCredits: schemeInfo.isPass ? getDefaultKtuCourseCredits(code) : 0,
         timestamp: new Date().toISOString(),
       });
     });
@@ -653,21 +757,33 @@ function parseGradeCardText(
     throw new Error(`Parsing completed with 0 student records found in "${fileName}". Hash not registered.`);
   }
 
+  const emittedGcSubjectKeys = new Set<string>();
   seenCodes.forEach((code) => {
     const resolvedTitle = extractedTitles.get(code) || KTU_STANDARD_SUBJECT_NAMES[code] || code;
-    const subjMeta = resolveSubjectSemesterAndBranch(code, {
-      headerSemester: semester,
-      currentBranch: branchCode,
-    });
-    subjects.push({
-      id: `sub_${code}`,
-      code,
-      name: resolvedTitle,
-      semester: subjMeta.semester,
-      credits: code.includes('L') ? 1.0 : 4.0,
-      scheme: '2019',
-      isLab: code.includes('L'),
-      branchCode: subjMeta.branchCode,
+    const brSet = subjectBranchesSeen.get(code);
+    const targetBranches: StudentBranchCode[] =
+      brSet && brSet.size > 0 ? Array.from(brSet) : [branchCode];
+    targetBranches.forEach((targetBr) => {
+      const subjMeta = resolveSubjectSemesterAndBranch(code, {
+        headerSemester: semester,
+        currentBranch: targetBr,
+      });
+      const key = `${code}|${subjMeta.branchCode}`;
+      if (emittedGcSubjectKeys.has(key)) return;
+      emittedGcSubjectKeys.add(key);
+      subjects.push({
+        id:
+          subjMeta.branchCode !== 'UNASSIGNED'
+            ? `sub_${code}_${subjMeta.branchCode}`
+            : `sub_${code}`,
+        code,
+        name: resolvedTitle,
+        semester: subjMeta.semester,
+        credits: getDefaultKtuCourseCredits(code),
+        scheme: '2019',
+        isLab: code.includes('L'),
+        branchCode: subjMeta.branchCode,
+      });
     });
   });
 
@@ -752,11 +868,13 @@ function parseUniversityResultSheetText(
   const headerBranch = detectBranchFromHeaderText(text.slice(0, 800)) || 'UNASSIGNED';
   const extractedTitles = extractSubjectTitlesFromText(text);
 
-  // Detect Regular "(R)" vs Supplementary "(S)" / "(FE)" from exam title
-  const isRegularExamTitle =
-    /\(\s*R\s*\)/i.test(text.slice(0, 1200)) &&
-    !/\(\s*(?:S|FE)\s*(?:,\s*(?:S|FE))*\s*\)/i.test(text.slice(0, 1200));
-  const sheetAttemptType: 'regular' | 'supplementary' = isRegularExamTitle ? 'regular' : 'supplementary';
+  // Detect Regular "(R)", Mixed "(R,S)", or pure Supplementary "(S)" / "(FE)" from exam title
+  const examTitleSlice = text.slice(0, 1200);
+  const hasExplicitRegParen = /\(\s*R(?:\s*,\s*(?:S|FE))*\s*\)/i.test(examTitleSlice);
+  const hasSuppTokenInParen = /\(\s*(?:R\s*,\s*)?(?:S|FE)(?:\s*,\s*(?:R|S|FE))*\s*\)/i.test(examTitleSlice);
+  const isPureRegularExamTitle = hasExplicitRegParen && !hasSuppTokenInParen;
+  const isMixedRegularAndSuppExam = hasExplicitRegParen && hasSuppTokenInParen;
+  const examSessionAy = headerAy || sessionAy;
 
   // Track branch section headers across pages so multi-branch result PDFs assign branch context accurately
   const branchSectionRegex =
@@ -776,7 +894,8 @@ function parseUniversityResultSheetText(
     return found;
   };
 
-  const resultLineRegex = /(L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4})\s+([A-Z0-9,\s\(\)\*\+]+)/g;
+  // Anchor strictly on each student register number so rows never bleed across adjacent students or fail on lowercase (Absent)
+  const regAnchors = Array.from(text.matchAll(/\b(L?NIE[0-9]{2}[A-Z]{2,3}[0-9]{1,4})\b/gi));
   const byReg = new Map<
     string,
     {
@@ -784,26 +903,42 @@ function parseUniversityResultSheetText(
       branchCode: StudentBranchCode;
       batchName: string;
       attempts: ResultAttempt[];
+      seenAttemptKeys: Set<string>;
     }
   >();
-  const subjectBranchesSeen = new Map<string, Set<StudentBranchCode>>();
 
-  let match;
   let sittingCount = 0;
 
-  while ((match = resultLineRegex.exec(text)) !== null) {
-    const regNo = match[1].trim().toUpperCase();
-    const gradesString = match[2].trim();
+  for (let i = 0; i < regAnchors.length; i++) {
+    const anchor = regAnchors[i];
+    const regNo = anchor[1].trim().toUpperCase();
+    const startIdx = (anchor.index ?? 0) + anchor[0].length;
+    const nextAnchorIdx =
+      i + 1 < regAnchors.length ? (regAnchors[i + 1].index ?? text.length) : text.length;
+    const rawSegment = text.slice(startIdx, nextAnchorIdx);
+    const boundedSegment = rawSegment.split(
+      /\b(?:Course\s*Code\s+Course|Register\s*No|Controller\s+of\s+Examinations|[A-Z][A-Z\s&]+?ENGINEERING\s*\[Full\s*Time\])/i
+    )[0];
 
-    const sectionBranch = getSectionBranchAt(match.index);
+    const sectionBranch = getSectionBranchAt(anchor.index ?? 0);
     const detectedBatch = detectBatchFromRegNo(regNo) || 'Unassigned';
     const branchCode: StudentBranchCode = normalizeStoredBranchCode(
       detectBranchFromRegNo(regNo) || sectionBranch || headerBranch,
       regNo
     );
 
+    let studentAttemptType: 'regular' | 'supplementary' = 'supplementary';
+    if (isPureRegularExamTitle) {
+      studentAttemptType = 'regular';
+    } else if (isMixedRegularAndSuppExam && semResult.semesterNumber !== null && examSessionAy) {
+      const cohortRegularAy = computeAcademicYearForBatchSem(detectedBatch, semResult.semesterNumber);
+      if (cohortRegularAy && academicYearsEqual(cohortRegularAy, examSessionAy)) {
+        studentAttemptType = 'regular';
+      }
+    }
+
     let ay = '';
-    if (sheetAttemptType === 'regular') {
+    if (studentAttemptType === 'regular') {
       ay =
         computeAcademicYearForBatchSem(detectedBatch, semResult.semesterNumber) ||
         headerAy ||
@@ -824,35 +959,38 @@ function parseUniversityResultSheetText(
         branchCode,
         batchName: detectedBatch,
         attempts: [],
+        seenAttemptKeys: new Set<string>(),
       };
       byReg.set(regNo, entry);
     }
 
-    const gradeMatches = gradesString.matchAll(/([A-Z0-9]{5,8})\(([^)]+)\)/g);
+    const gradeMatches = boundedSegment.matchAll(/([A-Z0-9]{5,8})\s*\(\s*([^)]+)\s*\)/g);
     for (const gm of gradeMatches) {
       const courseCode = gm[1].trim().toUpperCase();
       if (!isValidKtuCourseCode(courseCode)) continue;
       const rawGrade = gm[2].trim();
-      const grade = (rawGrade.toUpperCase() === 'AB' ? 'Absent' : rawGrade) as GradeLetter;
+      const upperGrade = rawGrade.toUpperCase();
+      const grade = (
+        upperGrade === 'AB' || upperGrade === 'ABSENT'
+          ? 'Absent'
+          : upperGrade === 'WITHHELD' || upperGrade === 'TBP' || upperGrade === 'TBP*'
+          ? 'TBP*'
+          : upperGrade
+      ) as GradeLetter;
       const schemeInfo = KTU_SCHEME_2019.grades[grade] || {
         points: 0,
         isPass: grade !== 'F' && grade !== 'FE' && grade !== 'Absent' && grade !== 'TBP*',
       };
       const isPass = schemeInfo.isPass;
 
-      const brSet = subjectBranchesSeen.get(courseCode) || new Set<StudentBranchCode>();
-      if (branchCode !== 'UNASSIGNED') brSet.add(branchCode);
-      subjectBranchesSeen.set(courseCode, brSet);
-
-      const subjMeta = resolveSubjectSemesterAndBranch(courseCode, {
-        headerSemester: headerSem,
-        currentBranch: branchCode,
-      });
-
       const resolvedAttemptSem: SemesterValue =
-        sheetAttemptType === 'regular' && semResult.semesterNumber !== null
+        studentAttemptType === 'regular' && semResult.semesterNumber !== null
           ? semResult.semesterNumber
           : 'Unknown';
+
+      const dedupeKey = `${courseCode}|${resolvedAttemptSem}|${studentAttemptType}|${grade}`;
+      if (entry.seenAttemptKeys.has(dedupeKey)) continue;
+      entry.seenAttemptKeys.add(dedupeKey);
 
       entry.attempts.push({
         id: 'att_' + Date.now() + '_' + sittingCount + '_' + Math.random().toString(36).substring(2, 6),
@@ -862,11 +1000,11 @@ function parseUniversityResultSheetText(
         semester: resolvedAttemptSem,
         academicYear: ay,
         examMonthYear: examSession,
-        attemptType: sheetAttemptType,
+        attemptType: studentAttemptType,
         grade,
         gradePoint: schemeInfo.points,
         isPass,
-        earnedCredits: isPass ? (courseCode.includes('L') ? 1.0 : 4.0) : 0,
+        earnedCredits: isPass ? getDefaultKtuCourseCredits(courseCode) : 0,
         timestamp: new Date().toISOString(),
       });
       sittingCount++;
@@ -878,36 +1016,37 @@ function parseUniversityResultSheetText(
   }
 
   const subjects: Subject[] = [];
-  const seenCodes = new Set<string>();
+  const subjectByKey = new Map<string, Subject>();
   const parsedStudents = Array.from(byReg.values()).map((item) => {
     item.attempts.forEach((att) => {
-      if (!seenCodes.has(att.subjectCode)) {
-        seenCodes.add(att.subjectCode);
-        const resolvedTitle =
-          extractedTitles.get(att.subjectCode) ||
-          KTU_STANDARD_SUBJECT_NAMES[att.subjectCode] ||
-          att.subjectCode;
-        const brSet = subjectBranchesSeen.get(att.subjectCode);
-        const branchHint: StudentBranchCode =
-          brSet && brSet.size > 1
-            ? 'COMMON'
-            : brSet && brSet.size === 1
-            ? Array.from(brSet)[0]
-            : item.branchCode;
-        const subjMeta = resolveSubjectSemesterAndBranch(att.subjectCode, {
-          headerSemester: att.semester,
-          currentBranch: branchHint,
-        });
-        subjects.push({
-          id: `sub_${att.subjectCode}`,
+      const resolvedTitle =
+        extractedTitles.get(att.subjectCode) ||
+        KTU_STANDARD_SUBJECT_NAMES[att.subjectCode] ||
+        att.subjectCode;
+      const subjMeta = resolveSubjectSemesterAndBranch(att.subjectCode, {
+        headerSemester: att.semester,
+        currentBranch: item.branchCode,
+      });
+      const key = `${att.subjectCode}|${subjMeta.branchCode}`;
+      const existingSub = subjectByKey.get(key);
+      if (!existingSub) {
+        const subObj: Subject = {
+          id:
+            subjMeta.branchCode !== 'UNASSIGNED'
+              ? `sub_${att.subjectCode}_${subjMeta.branchCode}`
+              : `sub_${att.subjectCode}`,
           code: att.subjectCode,
           name: resolvedTitle,
           semester: subjMeta.semester,
-          credits: att.subjectCode.includes('L') ? 1.0 : 4.0,
+          credits: getDefaultKtuCourseCredits(att.subjectCode),
           scheme: '2019',
           isLab: att.subjectCode.includes('L'),
           branchCode: subjMeta.branchCode,
-        });
+        };
+        subjectByKey.set(key, subObj);
+        subjects.push(subObj);
+      } else if (existingSub.semester === 'Unknown' && typeof subjMeta.semester === 'number') {
+        existingSub.semester = subjMeta.semester;
       }
     });
     return {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { dbService } from '../../services/db';
 import {
   generateTemplate1Excel,
@@ -28,6 +28,15 @@ import {
 import { FileDown } from 'lucide-react';
 
 export const PrincipalOfficeView: React.FC = () => {
+  const [, setDbVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const unsubscribe = dbService.subscribe(() => {
+      setDbVersion((v) => v + 1);
+    });
+    return unsubscribe;
+  }, []);
+
   const batches = dbService.getBatches();
   const branches = dbService.getBranches();
   const teachers = dbService.getTeachers();
@@ -133,6 +142,7 @@ export const PrincipalOfficeView: React.FC = () => {
   const t2Data = dbService.getSupplementaryStatus(t2Batch, t2Branch || undefined);
   const t3Data = dbService.getProgramSemesterWise(t3Ay);
   const t4Data = dbService.getGraduationStatistics();
+  const t4Diag = dbService.getGraduationStatisticsDiagnostics();
   const t5Data = dbService.getCourseWiseFacultyWisePerformance(
     t5Sem,
     branches.find((b) => b.code === t5Branch)?.name || 'Mechanical Engineering',
@@ -402,17 +412,78 @@ export const PrincipalOfficeView: React.FC = () => {
                     </p>
                   )}
                   <PrintSheetPreview spec={buildTemplate1Spec(t1Data)} />
+                  {(t1Data.rows.length === 0 || t1Data.diagnostics?.emptyReason) && (
+                    <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {t1Data.diagnostics?.emptyReason ? `${t1Data.diagnostics.emptyReason} ` : ''}
+                      Filter pipeline: {t1Data.diagnostics.attemptsFound} attempts found →{' '}
+                      {t1Data.diagnostics.afterCourseCode} matching course code(s) →{' '}
+                      {t1Data.diagnostics.afterStudentMatch} matched student →{' '}
+                      {t1Data.diagnostics.afterBatchBranch} after batch &amp; branch (
+                      {t1Data.diagnostics.rowsReturned} row(s) shown).
+                    </p>
+                  )}
                 </>
               );
             }
             if (activeTemplate === 't2') {
-              return <PrintSheetPreview spec={buildTemplate2Spec(t2Data)} />;
+              return (
+                <>
+                  <PrintSheetPreview
+                    spec={buildTemplate2Spec({
+                      ...t2Data,
+                      unknownSemBacklogs: t2Data.diagnostics.unknownSemBacklogs,
+                    })}
+                  />
+                  {(t2Data.rows.length === 0 ||
+                    t2Data.diagnostics.afterWithBacklogs === 0 ||
+                    t2Data.diagnostics.unknownSemBacklogs > 0) && (
+                    <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {t2Data.diagnostics.emptyReason ? `${t2Data.diagnostics.emptyReason} ` : ''}
+                      {t2Data.diagnostics.unknownSemBacklogs > 0
+                        ? `${t2Data.diagnostics.unknownSemBacklogs} supplementary papers with unresolved semester (listed in Data Verification). `
+                        : ''}
+                      Filter pipeline: {t2Data.diagnostics.attemptsFound} attempts found →{' '}
+                      {t2Data.diagnostics.afterCanonicalStudents} canonical students →{' '}
+                      {t2Data.diagnostics.afterBatch} after batch →{' '}
+                      {t2Data.diagnostics.afterBranch} after branch (
+                      {t2Data.diagnostics.afterWithBacklogs} with active supply).
+                    </p>
+                  )}
+                </>
+              );
             }
             if (activeTemplate === 't3') {
-              return <PrintSheetPreview spec={buildTemplate3Spec(t3Data)} />;
+              return (
+                <>
+                  <PrintSheetPreview spec={buildTemplate3Spec(t3Data)} />
+                  {(t3Data.totalCollegeReg === 0 || t3Data.diagnostics.missingCohortSems.length > 0) && (
+                    <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {t3Data.diagnostics.emptyReason ? `${t3Data.diagnostics.emptyReason} ` : ''}
+                      Filter pipeline: {t3Data.diagnostics.attemptsFound} attempts found →{' '}
+                      {t3Data.diagnostics.afterRegular} regular →{' '}
+                      {t3Data.diagnostics.afterSemester} after semester →{' '}
+                      {t3Data.diagnostics.afterStudentMatch} after student match →{' '}
+                      {t3Data.diagnostics.afterBatchBranch} student-semester pairs in AY {t3Ay}.
+                    </p>
+                  )}
+                </>
+              );
             }
             if (activeTemplate === 't4') {
-              return <PrintSheetPreview spec={buildTemplate4Spec({ batches: t4Data })} />;
+              return (
+                <>
+                  <PrintSheetPreview spec={buildTemplate4Spec({ batches: t4Data })} />
+                  {(t4Diag.totalRegisteredS8 === 0 || t4Diag.emptyBatches.length > 0) && (
+                    <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {t4Diag.emptyReason ? `${t4Diag.emptyReason} ` : ''}
+                      Filter pipeline: {t4Diag.attemptsFound} attempts found →{' '}
+                      {t4Diag.afterRegular} regular →{' '}
+                      {t4Diag.afterSemester} after S8 semester →{' '}
+                      {t4Diag.afterStudentMatch} after student match ({t4Diag.totalRegisteredS8} S8 registered).
+                    </p>
+                  )}
+                </>
+              );
             }
             return (
               <>
@@ -422,6 +493,16 @@ export const PrincipalOfficeView: React.FC = () => {
                   </p>
                 )}
                 <PrintSheetPreview spec={buildTemplate5Spec(t5Data)} />
+                {(t5Data.overall.registered === 0 || t5Data.diagnostics.emptyReason) && (
+                  <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {t5Data.diagnostics.emptyReason ? `${t5Data.diagnostics.emptyReason} ` : ''}
+                    Filter pipeline: {t5Data.diagnostics.attemptsFound} attempts found →{' '}
+                    {t5Data.diagnostics.afterRegular} regular →{' '}
+                    {t5Data.diagnostics.afterSemester} after S{t5Sem} semester →{' '}
+                    {t5Data.diagnostics.afterBatch} after batch →{' '}
+                    {t5Data.diagnostics.afterBranch} after branch.
+                  </p>
+                )}
               </>
             );
           })()}

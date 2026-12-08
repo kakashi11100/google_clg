@@ -460,7 +460,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
     }
     const api = gridApiRef.current;
     if (api) {
-      api.refreshCells({ force: true });
+      if (api.getEditingCells().length === 0) {
+        api.refreshCells({ force: true });
+      }
       if (prevNewRowIdsRef.current !== newRowIds) {
         prevNewRowIdsRef.current = newRowIds;
         api.redrawRows();
@@ -493,9 +495,6 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
       const dataColIdx = orderedDataCols.findIndex((dc) => dc.key === col.key);
       const isBoolean = col.inputType === 'boolean';
       const isSelect = col.inputType === 'select' && col.getOptions;
-      const options = isSelect && col.getOptions ? col.getOptions() : [];
-      const optionValues = options.map((o) => o.value);
-      const optionLabelMap = new Map(options.map((o) => [o.value, o.label]));
 
       const def: ColDef<Record<string, unknown>> = {
         colId: col.key,
@@ -518,15 +517,33 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
           }
           return Boolean(col.editable);
         },
+        ...(isSelect
+          ? {
+              valueGetter: (params) => {
+                if (!params.data) return '';
+                const raw = params.data[col.key];
+                return raw === null || raw === undefined ? '' : String(raw);
+              },
+            }
+          : {}),
         valueFormatter: (params) => {
-          if (!params.data) return '';
           if (params.node?.rowPinned === 'bottom' && (params.value === undefined || params.value === '')) {
             return col.placeholder || '';
           }
-          if (col.formatDisplay) return col.formatDisplay(params.data);
-          if (isSelect && params.value !== undefined && optionLabelMap.has(String(params.value))) {
-            return optionLabelMap.get(String(params.value)) || String(params.value);
+          if (isSelect) {
+            const liveOptions = col.getOptions ? col.getOptions() : [];
+            const valStr = params.value === null || params.value === undefined ? '' : String(params.value);
+            const matched = liveOptions.find((o) => o.value === valStr);
+            if (!params.data) {
+              return matched ? matched.label : valStr;
+            }
+            if (col.formatDisplay) return col.formatDisplay(params.data);
+            return matched ? matched.label : valStr;
           }
+          if (!params.data) {
+            return params.value === null || params.value === undefined ? '' : String(params.value);
+          }
+          if (col.formatDisplay) return col.formatDisplay(params.data);
           return params.value === null || params.value === undefined ? '' : String(params.value);
         },
         tooltipValueGetter: (params) => {
@@ -656,7 +673,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
 
       if (isSelect) {
         def.cellEditor = 'agSelectCellEditor';
-        def.cellEditorParams = { values: optionValues };
+        def.cellEditorParams = () => ({
+          values: (col.getOptions ? col.getOptions() : []).map((o) => o.value),
+        });
       } else if (isBoolean) {
         def.cellEditor = 'agCheckboxCellEditor';
       } else if (col.inputType === 'number') {

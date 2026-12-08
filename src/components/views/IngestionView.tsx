@@ -99,9 +99,9 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
       setMappingModal({
         parsed,
         mapping: {
-          admissionNumber: parsed.detectedMapping.admissionNumber || '',
-          studentName: parsed.detectedMapping.studentName || '',
           registerNumber: parsed.detectedMapping.registerNumber || '',
+          studentName: parsed.detectedMapping.studentName || '',
+          admissionNumber: parsed.detectedMapping.admissionNumber || '',
           branch: parsed.detectedMapping.branch || '',
           batch: parsed.detectedMapping.batch || '',
         },
@@ -867,14 +867,14 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Admission Number
+                    Register Number <span className="text-indigo-600 text-[10px]">(Primary Key)</span>
                   </label>
                   <select
-                    value={mappingModal.mapping.admissionNumber}
+                    value={mappingModal.mapping.registerNumber || ''}
                     onChange={(e) =>
                       setMappingModal({
                         ...mappingModal,
-                        mapping: { ...mappingModal.mapping, admissionNumber: e.target.value },
+                        mapping: { ...mappingModal.mapping, registerNumber: e.target.value || undefined },
                       })
                     }
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
@@ -909,19 +909,19 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Register Number
+                    Admission Number (Optional)
                   </label>
                   <select
-                    value={mappingModal.mapping.registerNumber || ''}
+                    value={mappingModal.mapping.admissionNumber || ''}
                     onChange={(e) =>
                       setMappingModal({
                         ...mappingModal,
-                        mapping: { ...mappingModal.mapping, registerNumber: e.target.value || undefined },
+                        mapping: { ...mappingModal.mapping, admissionNumber: e.target.value || undefined },
                       })
                     }
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   >
-                    <option value="">(None — Match by Name)</option>
+                    <option value="">(None — Use Register Number)</option>
                     {mappingModal.parsed.headers.map((h) => (
                       <option key={h} value={h}>{h}</option>
                     ))}
@@ -1124,9 +1124,9 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
                 <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800 sticky top-0">
                   <tr>
                     <th className="py-2 px-3">Sheet / Row</th>
-                    <th className="py-2 px-3">Admission / Roll No</th>
-                    <th className="py-2 px-3">Student Name</th>
                     <th className="py-2 px-3">Register No</th>
+                    <th className="py-2 px-3">Student Name</th>
+                    <th className="py-2 px-3">Admission No</th>
                     <th className="py-2 px-3">Branch / Batch</th>
                     <th className="py-2 px-3">Status</th>
                     <th className="py-2 px-3">Action / Notes</th>
@@ -1150,13 +1150,17 @@ export const IngestionView: React.FC<IngestionViewProps> = ({
                             {row.sheetName} #{row.rowNumber}
                           </td>
                           <td className="py-2 px-3 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                            {row.admissionNumber || <span className="text-rose-500 italic">blank</span>}
+                            {row.registerNumber || (
+                              row.admissionNumber
+                                ? <span className="text-slate-400">PENDING</span>
+                                : <span className="text-rose-500 italic">blank</span>
+                            )}
                           </td>
                           <td className="py-2 px-3 font-medium">
                             {row.studentName || <span className="text-rose-500 italic">blank</span>}
                           </td>
                           <td className="py-2 px-3 font-mono">
-                            {row.registerNumber || <span className="text-slate-400">—</span>}
+                            {row.admissionNumber || <span className="text-slate-400">—</span>}
                           </td>
                           <td className="py-2 px-3 font-mono text-[11px]">
                             {row.branchCode} · {row.batchName}

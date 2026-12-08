@@ -49,6 +49,7 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
 
   const pendingProposals = dbService.getExistingPendingMatchProposals();
   const pendingItems = dbService.getPdfReviewQueue(false);
+  const crossBatchReviewItems = dbService.getCrossBatchReviewItems();
   const allStudents = dbService.getStudents();
   const attempts = dbService.getAttempts();
   const batches = dbService.getBatches();
@@ -342,6 +343,13 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                     <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
                       Admission No: <strong>{stu.admissionNumber || '—'}</strong> · Current Reg: {stu.registerNumber}
                     </p>
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                      Name after merge: <strong>{stu.name}</strong> (Adm: {stu.admissionNumber || '—'}, Reg:{' '}
+                      {best?.registerNumber ||
+                        unlinkedPdfStudents.find((u) => u.id === selectedPickId)?.registerNumber ||
+                        stu.registerNumber}
+                      )
+                    </p>
                   </div>
 
                   {/* RIGHT: Proposed Match or Manual Review Picker */}
@@ -445,6 +453,83 @@ export const MatchReviewPanel: React.FC<MatchReviewPanelProps> = ({ onNotice }) 
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* CROSS-BATCH RECORDS REVIEW (non-destructive select resolution, zero buttons added) */}
+      {crossBatchReviewItems.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 rounded-xl overflow-hidden shadow-xs">
+          <div className="px-4 py-3 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-200">
+              Cross-Batch Records Review ({crossBatchReviewItems.length})
+            </h3>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+              Students whose stored batch differs from their register-number batch. Supplementary-only unresolved records are excluded from stored batch Templates 2, 3, and 4 until you choose an action below.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {crossBatchReviewItems.map((ev) => (
+              <div
+                key={ev.studentId}
+                className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                      {ev.registerNumber}
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">{ev.name}</span>
+                    {ev.isSupplementaryOnly && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                        Supplementary-only
+                      </span>
+                    )}
+                    {!ev.crossBatchResolution && ev.isSupplementaryOnly && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                        Excluded from stored batch T2/T3/T4 until resolved
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Stored batch: <strong>{ev.storedBatchName}</strong> · Reg-number batch:{' '}
+                    <strong>{ev.regDerivedBatchName}</strong> · Branch: {ev.storedBranchCode} ·{' '}
+                    {ev.attemptsCount} attempt(s)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Sessions: {ev.examSessions.join(', ') || '—'} · Files: {ev.sourceFiles.join(', ') || '—'}
+                  </p>
+                </div>
+
+                <div className="shrink-0">
+                  <select
+                    aria-label={`Cross-batch resolution for ${ev.registerNumber}`}
+                    value={ev.crossBatchResolution || ''}
+                    onChange={(e) => {
+                      const val = e.target.value as '' | 'keep_stored' | 'unlink_reg_batch';
+                      const res = dbService.resolveCrossBatchStudent(ev.studentId, val, adminUser);
+                      if (res.ok) {
+                        notify(`Updated cross-batch status for ${ev.registerNumber}`);
+                        setTick((t) => t + 1);
+                      } else {
+                        onNotice?.(res.error || 'Failed to update cross-batch record');
+                      }
+                    }}
+                    className="text-xs px-2.5 py-1.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md min-w-[260px]"
+                  >
+                    <option value="">
+                      Unresolved (exclude from stored batch T2/T3/T4 if supplementary-only)
+                    </option>
+                    <option value="keep_stored">
+                      Same person - keep in {ev.storedBatchName}
+                    </option>
+                    <option value="unlink_reg_batch">
+                      Unlink - keep in the register-number batch ({ev.regDerivedBatchName})
+                    </option>
+                  </select>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

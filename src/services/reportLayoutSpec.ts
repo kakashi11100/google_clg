@@ -378,6 +378,10 @@ export interface Template2Input {
     cgpa: number;
   }>;
   distribution: Record<string, number>;
+  unknownSemBacklogs?: number;
+  diagnostics?: {
+    unknownSemBacklogs?: number;
+  };
 }
 
 export function buildTemplate2Spec(data: Template2Input): GridSheetSpec {
@@ -558,6 +562,22 @@ export function buildTemplate2Spec(data: Template2Input): GridSheetSpec {
   setBoxBorders(rowsMap, curRow, 1, curRow + 1, 12);
 
   curRow += 2;
+  const unresolvedSuppCount = Number(
+    data.unknownSemBacklogs ?? data.diagnostics?.unknownSemBacklogs ?? 0
+  );
+  if (unresolvedSuppCount > 0) {
+    const noteRow = makeRow(curRow, 16);
+    noteRow.cells[1] = {
+      value: `Note: ${unresolvedSuppCount} supplementary papers with unresolved semester`,
+      italic: true,
+      fontSize: 8.5,
+      align: 'left',
+      valign: 'middle',
+    };
+    rowsMap.set(curRow, noteRow);
+    merges.push({ startRow: curRow, startCol: 1, endRow: curRow, endCol: 14 });
+    curRow++;
+  }
   rowsMap.set(curRow, makeRow(curRow, 10));
   curRow++;
 

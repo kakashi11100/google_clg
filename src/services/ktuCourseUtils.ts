@@ -18,13 +18,26 @@ export function isValidKtuCourseCode(courseCode: string | undefined | null): boo
   return KTU_COURSE_CODE_REGEX.test(String(courseCode || '').trim().toUpperCase());
 }
 
+const ROMAN_SEM_MAP: Record<string, number> = {
+  I: 1,
+  II: 2,
+  III: 3,
+  IV: 4,
+  V: 5,
+  VI: 6,
+  VII: 7,
+  VIII: 8,
+};
+
 export function parseNumericSemester(sem: unknown): number | null {
   if (typeof sem === 'number' && Number.isInteger(sem) && sem >= 1 && sem <= 8) {
     return sem;
   }
   const clean = String(sem ?? '').trim().toUpperCase();
-  const m = /^S?([1-8])$/.exec(clean);
+  if (!clean) return null;
+  const m = /^(?:SEM(?:ESTER)?[\s\-:]*)?S?0?([1-8])$/.exec(clean);
   if (m) return parseInt(m[1], 10);
+  if (clean in ROMAN_SEM_MAP) return ROMAN_SEM_MAP[clean];
   return null;
 }
 
@@ -67,9 +80,154 @@ export const KTU_STANDARD_SUBJECT_CATALOG: Record<string, KtuCourseMeta> = {
   MCN401: { code: 'MCN401', name: 'INDUSTRIAL SAFETY ENGINEERING', semester: 7, branchCode: 'COMMON' },
 };
 
-export const KTU_STANDARD_SUBJECT_NAMES: Record<string, string> = Object.fromEntries(
-  Object.entries(KTU_STANDARD_SUBJECT_CATALOG).map(([k, v]) => [k, v.name])
-);
+export const KTU_2019_CORE_SUBJECT_NAMES: Record<string, string> = {
+  // Civil Engineering (CE)
+  CET201: 'MECHANICS OF SOLIDS',
+  CET202: 'ENGINEERING GEOLOGY',
+  CET203: 'FLUID MECHANICS AND HYDRAULICS',
+  CET204: 'GEOTECHNICAL ENGINEERING I',
+  CET205: 'SURVEYING AND GEOMATICS',
+  CET206: 'TRANSPORTATION ENGINEERING',
+  CEL201: 'CIVIL ENGINEERING PLANNING AND DRAFTING LAB',
+  CEL202: 'MATERIAL TESTING LAB I',
+  CEL203: 'SURVEYING LAB',
+  CEL204: 'FLUID MECHANICS LAB',
+  CET301: 'STRUCTURAL ANALYSIS I',
+  CET302: 'STRUCTURAL ANALYSIS II',
+  CET303: 'DESIGN OF CONCRETE STRUCTURES',
+  CET304: 'ENVIRONMENTAL ENGINEERING',
+  CET305: 'GEOTECHNICAL ENGINEERING II',
+  CET306: 'DESIGN OF HYDRAULIC STRUCTURES',
+  CEL331: 'MATERIALS TESTING LAB II',
+  CEL332: 'TRANSPORTATION ENGINEERING LAB',
+  CEQ413: 'SEMINAR',
+  CET401: 'DESIGN OF STEEL STRUCTURES',
+  CET402: 'QUANTITY SURVEYING AND VALUATION',
+
+  // Computer Science & Engineering (CS)
+  CST201: 'DISCRETE MATHEMATICAL STRUCTURES',
+  CST202: 'COMPUTER ORGANIZATION AND ARCHITECTURE',
+  CST203: 'LOGIC SYSTEM DESIGN',
+  CST204: 'DATABASE MANAGEMENT SYSTEMS',
+  CST205: 'OBJECT ORIENTED PROGRAMMING USING JAVA',
+  CST206: 'OPERATING SYSTEMS',
+  CSL201: 'DATA STRUCTURES LAB',
+  CSL202: 'DIGITAL LAB',
+  CSL203: 'OBJECT ORIENTED PROGRAMMING LAB',
+  CSL204: 'OPERATING SYSTEMS LAB',
+  CST301: 'FORMAL LANGUAGES AND AUTOMATA THEORY',
+  CST302: 'COMPILER DESIGN',
+  CST303: 'COMPUTER NETWORKS',
+  CST304: 'COMPUTER GRAPHICS AND IMAGE PROCESSING',
+  CST305: 'SYSTEM SOFTWARE',
+  CST306: 'ALGORITHM ANALYSIS AND DESIGN',
+  CST307: 'MICROPROCESSORS AND MICROCONTROLLERS',
+  CST308: 'COMPREHENSIVE COURSE WORK',
+  CST309: 'MANAGEMENT OF SOFTWARE SYSTEMS',
+  CSL331: 'SYSTEM SOFTWARE AND MICROPROCESSORS LAB',
+  CSL332: 'NETWORKING LAB',
+  CSQ413: 'SEMINAR',
+  CST401: 'ARTIFICIAL INTELLIGENCE',
+  CST402: 'DISTRIBUTED COMPUTING',
+
+  // Mechanical Engineering (ME)
+  MET201: 'MECHANICS OF SOLIDS',
+  MET202: 'ENGINEERING THERMODYNAMICS',
+  MET203: 'MECHANICS OF FLUIDS',
+  MET204: 'MANUFACTURING PROCESS',
+  MET205: 'METALLURGY & MATERIAL SCIENCE',
+  MET206: 'FLUID MACHINERY',
+  MEL201: 'COMPUTER AIDED MACHINE DRAWING',
+  MEL202: 'FM & HM LAB',
+  MEL203: 'MATERIALS TESTING LAB',
+  MEL204: 'MACHINE TOOLS LAB I',
+  MET301: 'MECHANICS OF MACHINERY',
+  MET302: 'HEAT & MASS TRANSFER',
+  MET303: 'MACHINE TOOLS & METROLOGY',
+  MET304: 'DYNAMICS & DESIGN OF MACHINERY',
+  MET305: 'INDUSTRIAL & SYSTEMS ENGINEERING',
+  MET306: 'ADVANCED MANUFACTURING ENGINEERING',
+  MEL331: 'MACHINE TOOLS LAB II',
+  MEL332: 'COMPUTER AIDED DESIGN & ANALYSIS LAB',
+  MEQ413: 'SEMINAR',
+  MET401: 'DESIGN OF MACHINE ELEMENTS',
+  MET402: 'MECHATRONICS',
+
+  // Mechatronics Engineering (MC)
+  MCT201: 'ENGINEERING MECHANICS',
+  MCT202: 'CIRCUITS AND NETWORKS',
+  MCT203: 'FLUID MECHANICS AND MACHINERY',
+  MCT204: 'ANALOG ELECTRONICS',
+  MCT205: 'METALLURGY & MATERIAL SCIENCE',
+  MCT206: 'DIGITAL ELECTRONICS',
+  MCL201: 'FLUID MECHANICS LAB',
+  MCL202: 'ANALOG ELECTRONICS LAB',
+  MCL203: 'DIGITAL ELECTRONICS LAB',
+  MCL204: 'MACHINE TOOLS LAB',
+  MCT301: 'CONTROL SYSTEMS',
+  MCT302: 'MICROPROCESSORS AND MICROCONTROLLERS',
+  MCT303: 'SENSOR TECHNOLOGY',
+  MCT304: 'HYDRAULICS AND PNEUMATICS',
+  MCT305: 'ROBOTICS',
+  MCT306: 'INDUSTRIAL AUTOMATION',
+  MCL331: 'MICROPROCESSOR & MICROCONTROLLER LAB',
+  MCL332: 'ROBOTICS AND AUTOMATION LAB',
+  MCQ413: 'SEMINAR',
+  MCT401: 'COMPUTER INTEGRATED MANUFACTURING',
+  MCT402: 'MEMS AND MICROSYSTEMS',
+};
+
+export const KTU_STANDARD_SUBJECT_NAMES: Record<string, string> = {
+  ...KTU_2019_CORE_SUBJECT_NAMES,
+  ...Object.fromEntries(
+    Object.entries(KTU_STANDARD_SUBJECT_CATALOG).map(([k, v]) => [k, v.name])
+  ),
+};
+
+export const KTU_CANONICAL_CREDITS: Record<string, number> = {
+  MAT101: 4,
+  MAT102: 4,
+  PHT100: 4,
+  PHT110: 4,
+  CYT100: 4,
+  EST100: 3,
+  EST110: 3,
+  EST120: 4,
+  EST130: 4,
+  EST102: 4,
+  HUN101: 0,
+  HUN102: 0,
+  PHL120: 1,
+  CYL120: 1,
+  ESL120: 1,
+  ESL130: 1,
+  MCN201: 0,
+  MCN202: 0,
+  MCN301: 0,
+  MCN401: 0,
+  HUT200: 2,
+  HUT300: 3,
+  HUT310: 3,
+};
+
+export function getCanonicalKnownCredits(courseCode: string | undefined | null): number | null {
+  const code = String(courseCode || '').trim().toUpperCase();
+  if (!code) return null;
+  if (code in KTU_CANONICAL_CREDITS) return KTU_CANONICAL_CREDITS[code];
+  if (/^MCN\d{3}$/.test(code)) return 0;
+  return null;
+}
+
+export function getDefaultKtuCourseCredits(courseCode: string | undefined | null): number {
+  const code = String(courseCode || '').trim().toUpperCase();
+  if (!code) return 4;
+  const known = getCanonicalKnownCredits(code);
+  if (known !== null) return known;
+  if (/^[A-Z]{2}Q\d{3}$/.test(code)) return 2; // Seminar
+  if (/^[A-Z]{2}L1\d{2}$/.test(code)) return 1; // S1/S2 Labs
+  if (/^[A-Z]{2}L[2-9]\d{2}$/.test(code) || code.includes('L')) return 2; // S3-S8 Labs
+  return 4;
+}
 
 /**
  * Normalize AY string to full YYYY-YYYY (e.g. '2023-24' -> '2023-2024').
@@ -150,7 +308,8 @@ export function deriveAcademicYearFromExamSession(examSession: string | undefine
 }
 
 /**
- * Infer BranchCode or 'COMMON' purely from a KTU course code.
+ * Infer BranchCode or 'COMMON' purely from a KTU course code (internal helper for shared-course detection
+ * and avoiding faculty department bias from shared math/science/humanities papers).
  */
 export function inferBranchFromCourseCode(courseCode: string | undefined | null): BranchCode | 'COMMON' | null {
   const code = String(courseCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -188,6 +347,13 @@ export function inferBranchFromCourseCode(courseCode: string | undefined | null)
 }
 
 /**
+ * Returns true if the KTU course code is a shared/non-branch course (S1/S2 common, MAT/PHT/CYT1/EST/HUN/MCN).
+ */
+export function isSharedCommonCourse(courseCode: string | undefined | null): boolean {
+  return inferBranchFromCourseCode(courseCode) === 'COMMON';
+}
+
+/**
  * Valid semester pair implied by the course code's level digit (e.g. 1xx -> [1,2], 2xx -> [3,4], 3xx -> [5,6], 4xx -> [7,8]).
  */
 export function getValidSemesterPairForCourseCode(courseCode: string | undefined | null): [number, number] | null {
@@ -203,11 +369,43 @@ export function getValidSemesterPairForCourseCode(courseCode: string | undefined
 }
 
 /**
- * Infer exact semester (1-8) from course code when unambiguous, otherwise null.
+ * Common first-year Group A/B swappable courses (can be S1 or S2 depending on branch/group).
+ * Must NEVER be guessed from the course code digit rule — resolve from regular attempts or batch mode only.
  */
-export function inferSemesterFromCourseCode(courseCode: string | undefined | null): number | null {
+export const COMMON_FIRST_YEAR_SWAPPABLE_CODES = new Set<string>([
+  'EST100',
+  'EST110',
+  'EST120',
+  'EST130',
+  'ESL120',
+  'ESL130',
+  'PHT100',
+  'PHT110',
+  'CYT100',
+  'PHL120',
+  'CYL120',
+]);
+
+export function isCommonFirstYearSwappableCode(courseCode: string | undefined | null): boolean {
+  const code = String(courseCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!code) return false;
+  if (COMMON_FIRST_YEAR_SWAPPABLE_CODES.has(code)) return true;
+  // Also guard any 1xx common course ending in 0 (except MAT101/EST102/HUN101/HUN102)
+  const m = /^(EST|ESL|PHT|PHL|CYT|CYL)1([0-9]{2})$/.exec(code);
+  if (m && m[2].endsWith('0')) return true;
+  return false;
+}
+
+/**
+ * Infer semester (1-8) using KTU 2019 course code digit pattern:
+ * - First digit = year (1 = S1/S2, 2 = S3/S4, 3 = S5/S6, 4 = S7/S8)
+ * - Last digit odd = first semester of pair, even = second semester of pair
+ * - Common first-year swappable codes ending in 0 (EST100..EST130, ESL120..ESL130, PHT100, PHT110, CYT100) return null.
+ */
+export function inferSemesterFromKtu2019Pattern(courseCode: string | undefined | null): number | null {
   const code = String(courseCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!code) return null;
+  if (isCommonFirstYearSwappableCode(code)) return null;
 
   const catalogHit = KTU_STANDARD_SUBJECT_CATALOG[code];
   if (catalogHit && catalogHit.semester !== null) return catalogHit.semester;
@@ -218,23 +416,26 @@ export function inferSemesterFromCourseCode(courseCode: string | undefined | nul
   const num = parseInt(m[2], 10);
 
   if (yr === 1) {
-    // 1xx courses vary between Group A/B S1 and S2; only assign unambiguous *101/*102
-    if (num === 1) return 1;
-    if (num === 2) return 2;
-    return null;
+    if (num % 10 === 0) return null;
+    return num % 2 === 1 ? 1 : 2;
   }
   if (yr === 2) {
-    // KTU 2019/2024: 201,203,205,281,291 -> S3; 202,204,206,282,292 -> S4
     return num % 2 === 1 ? 3 : 4;
   }
   if (yr === 3) {
     return num % 2 === 1 ? 5 : 6;
   }
   if (yr === 4) {
-    // *401/*403/*411/*413/*415 -> S7; *402/*404/*414/*416 -> S8
     return num % 2 === 1 ? 7 : 8;
   }
   return null;
+}
+
+/**
+ * Infer exact semester (1-8) from course code when unambiguous, otherwise null.
+ */
+export function inferSemesterFromCourseCode(courseCode: string | undefined | null): number | null {
+  return inferSemesterFromKtu2019Pattern(courseCode);
 }
 
 /**
@@ -285,15 +486,13 @@ export function resolveSubjectSemesterAndBranch(
   }
 
   let resolvedBranch: StudentBranchCode = 'UNASSIGNED';
-  if (inferredBranch === 'COMMON') {
-    resolvedBranch = 'COMMON';
-  } else if (inferredBranch) {
+  if (inferredBranch && inferredBranch !== 'COMMON') {
     resolvedBranch = inferredBranch;
   } else {
     const candidates = [options.allocationBranch, options.currentBranch];
     for (const cand of candidates) {
       const upper = String(cand || '').trim().toUpperCase();
-      if (upper && upper !== 'UNASSIGNED') {
+      if (upper && upper !== 'UNASSIGNED' && upper !== 'COMMON') {
         resolvedBranch = (upper === 'CC' ? 'CY' : upper) as StudentBranchCode;
         break;
       }

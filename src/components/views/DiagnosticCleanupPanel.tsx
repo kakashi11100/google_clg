@@ -122,11 +122,13 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
     setDiag(dbService.getLiveDiagnosticReport());
     setCleanupPreview(dbService.getCleanupPreview());
     setStorageStats(dbService.getStorageStats());
+    void dbService.getAsyncStorageStats().then(setStorageStats);
     setSelectedCurrentBatches(dbService.getCurrentBatches());
     setTick((t) => t + 1);
   };
 
   useEffect(() => {
+    void dbService.getAsyncStorageStats().then(setStorageStats);
     return dbService.subscribe(refreshAll);
   }, []);
 
@@ -152,7 +154,9 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
   const pendingMatchProposals = dbService.getExistingPendingMatchProposals();
   const statusSyncPreview = dbService.previewStatusSyncFromCurrentBatches(selectedCurrentBatches);
   const unresolvedSupplementaryAttempts = dbService.getUnresolvedSupplementaryAttempts();
+  const suppSummary = dbService.getSupplementaryResolutionSummary();
   const crossBatchEvidence = dbService.inspectCrossBatchMismatchEvidence();
+  const lastSaveError = dbService.getLastSaveError();
 
   const allBatchCheckOptions = useMemo(() => {
     const known = new Set<string>(['2026-2030', '2025-2029', '2024-2028', '2023-2027', '2022-2026']);
@@ -235,7 +239,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
     setMigratingIdb(true);
     const ok = await dbService.migrateToIndexedDB();
     setMigratingIdb(false);
-    setStorageStats(dbService.getStorageStats());
+    setStorageStats(await dbService.getAsyncStorageStats());
     if (ok) {
       onNotice?.('Successfully migrated database storage from localStorage to IndexedDB.');
     } else {
@@ -585,7 +589,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
     },
     {
       key: 'otherPdf',
-      label: `PDF Students Missing Admission No (${diag.studentsByOrigin.otherPdf.count})`,
+      label: `Named PDF Students (${diag.studentsByOrigin.otherPdf.count})`,
       type: 'student' as const,
       samples: diag.studentsByOrigin.otherPdf.samples,
     },
@@ -737,6 +741,12 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
             style={{ width: `${Math.min(100, Math.max(2, storageStats.percentUsed))}%` }}
           />
         </div>
+
+        {lastSaveError && (
+          <div className="p-2.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-xs text-rose-800 dark:text-rose-200">
+            <strong>Save warning:</strong> {lastSaveError}
+          </div>
+        )}
       </div>
 
       {/* Pending Excel <-> PDF Link Callout */}
@@ -1073,9 +1083,9 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
             </p>
           </div>
           <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-            <p className="text-[11px] text-slate-500">Missing Adm No</p>
+            <p className="text-[11px] text-slate-500">Unassigned Branch/Batch</p>
             <p className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              {diag.studentsMissingAdmNo.count}
+              {diag.studentsUnassigned.count}
             </p>
           </div>
           <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -1190,15 +1200,15 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
           </div>
         )}
 
-        {/* Real-Name Students Missing Admission Numbers — Grouped by Batch & Branch */}
+        {/* Real-Name Students Without Optional Admission Numbers — Grouped by Batch & Branch */}
         {diag.missingAdmRealNameByBatchBranch.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                Real-Name Students Missing Admission Number — by Batch &amp; Branch
+                Real-Name Students Without Admission Number (Optional) — by Batch &amp; Branch
               </p>
               <span className="text-[11px] text-slate-500">
-                Optional: these students already have real names &amp; exam results from PDFs. Leave them as-is if admission numbers are not needed (e.g. ME 2022-2026), or upload a list anytime.
+                Informational only — Register Number is the primary key, so leaving Admission Number blank will not affect matching or reports.
               </span>
             </div>
             <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
@@ -1289,64 +1299,175 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
           </div>
         )}
 
+        {/* Zero-Result Students Provenance (Grouped by Batch, Branch & Uploaded File) */}
+        {diag.zeroResultGroups.length > 0 && (
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2">
+            <div>
+              <p className="font-semibold text-slate-800 dark:text-slate-200">
+                Zero-Result Students Provenance ({diag.studentsWithZeroResults.count} students across {diag.zeroResultGroups.length} file group(s))
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Shows which uploaded file introduced students who currently have 0 exam results (often because their PDF grade cards are not uploaded yet or need Match Review linking).
+              </p>
+            </div>
+            <div className="max-h-56 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded bg-white dark:bg-slate-900">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800 sticky top-0">
+                  <tr>
+                    <th className="py-1.5 px-2.5">Batch</th>
+                    <th className="py-1.5 px-2.5">Branch</th>
+                    <th className="py-1.5 px-2.5">Created By File</th>
+                    <th className="py-1.5 px-2.5 text-center">Count</th>
+                    <th className="py-1.5 px-2.5">Sample Reg / Adm Nos</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {diag.zeroResultGroups.map((grp) => (
+                    <tr key={grp.key}>
+                      <td className="py-1.5 px-2.5 font-mono font-semibold">{grp.batchName}</td>
+                      <td className="py-1.5 px-2.5 font-mono font-bold">{grp.branchCode}</td>
+                      <td className="py-1.5 px-2.5 font-mono text-slate-600 dark:text-slate-300">{grp.createdByFileName}</td>
+                      <td className="py-1.5 px-2.5 text-center font-mono font-bold">{grp.count}</td>
+                      <td className="py-1.5 px-2.5 font-mono text-slate-500">
+                        {grp.samples.slice(0, 4).map((s) => `${s.registerNumber}${s.admissionNumber ? ` (${s.admissionNumber})` : ''}`).join(', ')}
+                        {grp.count > 4 ? ` +${grp.count - 4} more` : ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         {/* Courses with No Teacher */}
         {diag.teacherIssues.coursesWithNoTeacher.count > 0 && (
           <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
             <p className="font-semibold text-amber-800 dark:text-amber-200">
               Courses With No Teacher Assigned ({diag.teacherIssues.coursesWithNoTeacher.count}) — Assign via Subjects Table → Faculty dropdown
             </p>
-            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+            <div className="max-h-56 overflow-y-auto flex flex-wrap gap-1.5 font-mono text-[11px]">
               {diag.teacherIssues.coursesWithNoTeacher.samples.map((c) => (
                 <span
                   key={c.id}
                   className="px-2 py-0.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-700 rounded"
                 >
-                  {c.code} ({c.branchCode} {formatSemesterLabel(c.semester)})
+                  {c.batchName ? `${c.batchName} · ` : ''}{c.code} ({c.branchCode} {formatSemesterLabel(c.semester)})
                 </span>
               ))}
             </div>
           </div>
         )}
 
-        {/* Unresolved Supplementary Semesters — Unknown (never defaulted to S1) */}
-        {unresolvedSupplementaryAttempts.length > 0 && (
-          <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-2">
+        {/* Supplementary Semester Resolution Breakdown, Rule (d) Review & Unknown Table */}
+        {(suppSummary.totalSupplementary > 0 || unresolvedSupplementaryAttempts.length > 0) && (
+          <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-3">
             <div>
               <p className="font-semibold text-amber-800 dark:text-amber-200">
-                Unresolved Supplementary Semesters — Marked &quot;Unknown&quot; ({unresolvedSupplementaryAttempts.length})
+                Supplementary Semester Resolution ({suppSummary.totalSupplementary} supplementary attempts · {suppSummary.unknownCount} Unknown)
               </p>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                Neither the student&apos;s own regular attempts nor the batch&apos;s regular attempts contained these course codes, so they were kept as &quot;Unknown&quot; instead of defaulting to S1.
-              </p>
+              <div className="mt-1.5 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+                <div className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800">
+                  <span className="text-slate-500 block font-sans">a) Student regular</span>
+                  <strong>{suppSummary.bySource.regular_attempt}</strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800">
+                  <span className="text-slate-500 block font-sans">b) Batch mode</span>
+                  <strong>{suppSummary.bySource.batch_mode}</strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800">
+                  <span className="text-slate-500 block font-sans">c) Course Book</span>
+                  <strong>{suppSummary.bySource.course_book}</strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800">
+                  <span className="text-indigo-700 dark:text-indigo-300 block font-sans">d) KTU code pattern</span>
+                  <strong>{suppSummary.bySource.ktu_code_pattern}</strong>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800">
+                  <span className="text-rose-700 dark:text-rose-300 block font-sans">Unresolved (Unknown)</span>
+                  <strong>{suppSummary.unknownCount}</strong>
+                </div>
+              </div>
             </div>
-            <div className="max-h-52 overflow-y-auto border border-amber-200 dark:border-amber-800 rounded bg-white dark:bg-slate-900">
-              <table className="w-full text-[11px]">
-                <thead className="bg-amber-100/70 dark:bg-amber-950 text-left text-slate-700 dark:text-slate-300">
-                  <tr>
-                    <th className="px-2.5 py-1.5">Reg No</th>
-                    <th className="px-2.5 py-1.5">Student Name</th>
-                    <th className="px-2.5 py-1.5">Batch</th>
-                    <th className="px-2.5 py-1.5">Branch</th>
-                    <th className="px-2.5 py-1.5">Course</th>
-                    <th className="px-2.5 py-1.5">Exam Session</th>
-                    <th className="px-2.5 py-1.5">Grade</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {unresolvedSupplementaryAttempts.map((u) => (
-                    <tr key={u.attemptId}>
-                      <td className="px-2.5 py-1.5 font-mono">{u.registerNumber}</td>
-                      <td className="px-2.5 py-1.5">{u.studentName}</td>
-                      <td className="px-2.5 py-1.5 font-mono">{u.batchName}</td>
-                      <td className="px-2.5 py-1.5 font-mono">{u.branchCode}</td>
-                      <td className="px-2.5 py-1.5 font-mono font-semibold">{u.subjectCode}</td>
-                      <td className="px-2.5 py-1.5">{u.examMonthYear}</td>
-                      <td className="px-2.5 py-1.5 font-mono">{u.grade}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+
+            {suppSummary.ruleDItems.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                  Resolved by Rule (d) KTU 2019 Code Pattern — For Review ({suppSummary.ruleDItems.length})
+                </p>
+                <div className="max-h-52 overflow-y-auto border border-indigo-200 dark:border-indigo-800 rounded bg-white dark:bg-slate-900">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-indigo-50 dark:bg-indigo-950 text-left text-slate-700 dark:text-slate-300 sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Reg No</th>
+                        <th className="px-2.5 py-1.5">Student Name</th>
+                        <th className="px-2.5 py-1.5">Batch</th>
+                        <th className="px-2.5 py-1.5">Branch</th>
+                        <th className="px-2.5 py-1.5">Course</th>
+                        <th className="px-2.5 py-1.5">Resolved Sem</th>
+                        <th className="px-2.5 py-1.5">Exam Session</th>
+                        <th className="px-2.5 py-1.5">Grade</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {suppSummary.ruleDItems.map((item) => (
+                        <tr key={item.attemptId}>
+                          <td className="px-2.5 py-1.5 font-mono">{item.registerNumber}</td>
+                          <td className="px-2.5 py-1.5">{item.studentName}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{item.batchName}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{item.branchCode}</td>
+                          <td className="px-2.5 py-1.5 font-mono font-semibold">{item.subjectCode}</td>
+                          <td className="px-2.5 py-1.5 font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                            {formatSemesterLabel(item.resolvedSemester)}
+                          </td>
+                          <td className="px-2.5 py-1.5">{item.examMonthYear}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{item.grade}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {unresolvedSupplementaryAttempts.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                  Unresolved Supplementary Semesters — Marked &quot;Unknown&quot; ({unresolvedSupplementaryAttempts.length})
+                </p>
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Swappable 1x0 common courses without regular data or unmapped codes stay &quot;Unknown&quot; instead of defaulting to S1.
+                </p>
+                <div className="max-h-52 overflow-y-auto border border-amber-200 dark:border-amber-800 rounded bg-white dark:bg-slate-900">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-amber-100/70 dark:bg-amber-950 text-left text-slate-700 dark:text-slate-300 sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Reg No</th>
+                        <th className="px-2.5 py-1.5">Student Name</th>
+                        <th className="px-2.5 py-1.5">Batch</th>
+                        <th className="px-2.5 py-1.5">Branch</th>
+                        <th className="px-2.5 py-1.5">Course</th>
+                        <th className="px-2.5 py-1.5">Exam Session</th>
+                        <th className="px-2.5 py-1.5">Grade</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {unresolvedSupplementaryAttempts.map((u) => (
+                        <tr key={u.attemptId}>
+                          <td className="px-2.5 py-1.5 font-mono">{u.registerNumber}</td>
+                          <td className="px-2.5 py-1.5">{u.studentName}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{u.batchName}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{u.branchCode}</td>
+                          <td className="px-2.5 py-1.5 font-mono font-semibold">{u.subjectCode}</td>
+                          <td className="px-2.5 py-1.5">{u.examMonthYear}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{u.grade}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1551,7 +1672,7 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
         ) : (
           <div className="space-y-3">
             {cleanupPreview.duplicateStudentGroups.map((grp) => {
-              const defaultKeep = getDefaultStudentKeeper(grp.students);
+              const defaultKeep = grp.keeperId || getDefaultStudentKeeper(grp.students);
               const selectedKeep = dupStudentKeeper[grp.key] || defaultKeep;
               return (
                 <div
@@ -1559,12 +1680,19 @@ export const DiagnosticCleanupPanel: React.FC<DiagnosticCleanupPanelProps> = ({
                   className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      &quot;{grp.students[0]?.name}&quot; —{' '}
-                      <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                        {grp.reason}
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                        &quot;{grp.nameAfterMerge || grp.students[0]?.name}&quot; —{' '}
+                        <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                          {grp.reason}
+                        </span>
                       </span>
-                    </span>
+                      {grp.nameAfterMerge && (
+                        <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium block">
+                          Name after merge: <strong>{grp.nameAfterMerge}</strong> (Adm: {grp.admNoAfterMerge || '—'})
+                        </span>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"

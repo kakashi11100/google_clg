@@ -136,7 +136,7 @@ test('5. extractSemesterWithFallback & PDF ingestion safely assign "Unknown" and
     const rawPdfText = [
       'Exam Centre: Nirmala College of Engineering',
       'Course Code (Grade)',
-      'NIE22CS001 CST301(B+), CST303(A)',
+      'NIE22CS001 EST130(B+), PHT100(A)',
     ].join('\n');
 
     const parseResult = parsePdfTextAndIngest({

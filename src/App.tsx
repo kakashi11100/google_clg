@@ -81,6 +81,7 @@ export default function App() {
   const cyberMigrationNotice = dbService.getCyberMigrationNotice();
   const xlsxStatusMigrationNotice = dbService.getXlsxStatusMigrationNotice();
   const dataAuditNotice = dbService.getDataAuditMigrationNotice();
+  const saveError = dbService.getLastSaveError();
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans">
@@ -111,6 +112,13 @@ export default function App() {
                 : 'max-w-7xl mx-auto'
             }
           >
+            {saveError && (
+              <div className="mb-4 px-4 py-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 text-xs shadow-xs">
+                <p className="font-bold">Storage save warning</p>
+                <p className="mt-0.5 text-rose-800 dark:text-rose-300">{saveError}</p>
+              </div>
+            )}
+
             {teacherMigrationNotice && (
               <div className="mb-4 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start justify-between gap-3 text-xs shadow-xs">
                 <div className="space-y-1">
@@ -187,7 +195,9 @@ export default function App() {
                     Data audit cleanup completed (backup saved: {dataAuditNotice.backupFile})
                   </p>
                   <p className="text-emerald-800 dark:text-emerald-300">
-                    Names cleaned: {dataAuditNotice.cleanedNamesCount} · Subjects updated: {dataAuditNotice.fixedSubjectsCount} ({dataAuditNotice.commonSubjectsCount} COMMON) · Attempt sems fixed: {dataAuditNotice.fixedAttemptsSemCount} (unresolved Unknown: {dataAuditNotice.unresolvedSupplementaryCount}) · Attempt AYs fixed: {dataAuditNotice.fixedAttemptsAyCount} · Grade points synced: {dataAuditNotice.fixedGradePointsCount} · Alloc AYs fixed: {dataAuditNotice.fixedAllocationsAyCount} · Teacher depts derived: {dataAuditNotice.fixedTeacherDeptCount}
+                    Names cleaned: {dataAuditNotice.cleanedNamesCount} · Subjects updated: {dataAuditNotice.fixedSubjectsCount} ({dataAuditNotice.commonSubjectsCount} split to branches · {dataAuditNotice.filledSubjectNamesCount || 0} names filled) · Attempt sems fixed: {dataAuditNotice.fixedAttemptsSemCount} (Unknown: {dataAuditNotice.beforeStats ? `${dataAuditNotice.beforeStats.unknownSuppCount} → ` : ''}{dataAuditNotice.unresolvedSupplementaryCount}) · Attempt AYs fixed: {dataAuditNotice.fixedAttemptsAyCount} · Grade points synced: {dataAuditNotice.fixedGradePointsCount} · Alloc AYs fixed: {dataAuditNotice.fixedAllocationsAyCount} · Teacher depts derived: {dataAuditNotice.fixedTeacherDeptCount}
+                    {dataAuditNotice.suppBySourceAfter &&
+                      ` · Supp sources [reg:${dataAuditNotice.suppBySourceAfter.regular_attempt || 0}, batch:${dataAuditNotice.suppBySourceAfter.batch_mode || 0}, book:${dataAuditNotice.suppBySourceAfter.course_book || 0}, code:${dataAuditNotice.suppBySourceAfter.ktu_code_pattern || 0}, unknown:${dataAuditNotice.suppBySourceAfter.unknown || 0}]`}
                     {dataAuditNotice.removedJunkCourses.length > 0 &&
                       ` · Invalid course codes purged: ${dataAuditNotice.removedJunkCourses.join(', ')}`}
                     {dataAuditNotice.lateralPlaceholderCount > 0 &&
@@ -195,7 +205,7 @@ export default function App() {
                   </p>
                   {dataAuditNotice.beforeStats && dataAuditNotice.afterStats && (
                     <p className="text-emerald-800 dark:text-emerald-300 font-mono text-[11px]">
-                      Before → After: T3 2025-26 S7/S8 reg {dataAuditNotice.beforeStats.t3S7S8RegCount} → {dataAuditNotice.afterStats.t3S7S8RegCount} · T4 2022-26 S8 reg {dataAuditNotice.beforeStats.t4S8RegCount} → {dataAuditNotice.afterStats.t4S8RegCount} · T2 Supp (S1:{dataAuditNotice.beforeStats.t2SuppBySem[1] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[1] || 0}, S2:{dataAuditNotice.beforeStats.t2SuppBySem[2] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[2] || 0}, S3–S8:{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.beforeStats?.t2SuppBySem[k]||0),0)}→{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.afterStats?.t2SuppBySem[k]||0),0)}) · Subjects at S1: {dataAuditNotice.beforeStats.subjectsAtS1Count} → {dataAuditNotice.afterStats.subjectsAtS1Count}
+                      Before → After: T3 2025-26 S7/S8 reg {dataAuditNotice.beforeStats.t3S7S8RegCount} → {dataAuditNotice.afterStats.t3S7S8RegCount} · T4 2022-26 S8 reg {dataAuditNotice.beforeStats.t4S8RegCount} → {dataAuditNotice.afterStats.t4S8RegCount} · T2 Supp (S1:{dataAuditNotice.beforeStats.t2SuppBySem[1] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[1] || 0}, S2:{dataAuditNotice.beforeStats.t2SuppBySem[2] || 0}→{dataAuditNotice.afterStats.t2SuppBySem[2] || 0}, S3–S8:{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.beforeStats?.t2SuppBySem[k]||0),0)}→{[3,4,5,6,7,8].reduce((s,k)=>s+(dataAuditNotice.afterStats?.t2SuppBySem[k]||0),0)}, Unknown:{dataAuditNotice.beforeStats.t2UnknownBacklogs ?? dataAuditNotice.beforeStats.unknownSuppCount}→{dataAuditNotice.afterStats.t2UnknownBacklogs ?? dataAuditNotice.afterStats.unknownSuppCount}) · Subjects at S1: {dataAuditNotice.beforeStats.subjectsAtS1Count} → {dataAuditNotice.afterStats.subjectsAtS1Count} · Missing subject names: {dataAuditNotice.beforeStats.missingSubjectNamesCount ?? 0} → {dataAuditNotice.afterStats.missingSubjectNamesCount ?? 0}
                     </p>
                   )}
                   {dataAuditNotice.cleanedNameSamples.length > 0 && (

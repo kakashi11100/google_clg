@@ -10,7 +10,7 @@ import { DiagnosticCleanupPanel } from './DiagnosticCleanupPanel';
 import { Search, CheckCircle2, RefreshCw } from 'lucide-react';
 
 type VerificationTab = 'review' | 'diagnostic' | 'completeness';
-type IssueFilter = 'all' | 'pending-reg' | 'named-missing-adm' | 'missing-adm' | 'no-attempts';
+type IssueFilter = 'all' | 'pending-reg' | 'missing-name' | 'unassigned-meta' | 'no-attempts';
 
 interface VerificationViewProps {
   onNavigateToIngestion?: (target?: { batchName?: string; branchCode?: string }) => void;
@@ -49,23 +49,26 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
   const rowsWithIssues = students
     .map((student) => {
       const pendingReg = student.registerNumber.startsWith('PENDING-');
-      const missingAdm = !student.admissionNumber || student.admissionNumber.trim() === '';
-      const isNamed = Boolean(student.name?.trim()) && !isPlaceholderStudentName(student.name);
-      const namedMissingAdm = isNamed && missingAdm;
+      const missingName = !student.name?.trim() || isPlaceholderStudentName(student.name);
+      const unassignedMeta =
+        !student.branchCode ||
+        student.branchCode === 'UNASSIGNED' ||
+        !student.batchName ||
+        student.batchName === 'Unassigned';
       const attemptCount = attemptCountByStudent.get(student.id) || 0;
       const noAttempts = attemptCount === 0;
 
       const issues: string[] = [];
       if (pendingReg) issues.push('Pending Register No');
-      if (namedMissingAdm) issues.push('Named · Missing Adm No');
-      else if (missingAdm) issues.push('Missing Adm No');
+      if (missingName) issues.push('Missing / Placeholder Name');
+      if (unassignedMeta) issues.push('Unassigned Branch/Batch');
       if (noAttempts) issues.push('No Exam Results');
 
       return {
         student,
         pendingReg,
-        missingAdm,
-        namedMissingAdm,
+        missingName,
+        unassignedMeta,
         noAttempts,
         attemptCount,
         issues,
@@ -75,8 +78,8 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
 
   const filteredRows = rowsWithIssues.filter((item) => {
     if (filter === 'pending-reg' && !item.pendingReg) return false;
-    if (filter === 'named-missing-adm' && !item.namedMissingAdm) return false;
-    if (filter === 'missing-adm' && !item.missingAdm) return false;
+    if (filter === 'missing-name' && !item.missingName) return false;
+    if (filter === 'unassigned-meta' && !item.unassignedMeta) return false;
     if (filter === 'no-attempts' && !item.noAttempts) return false;
 
     if (searchQuery) {
@@ -119,8 +122,8 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
   const counts = {
     all: rowsWithIssues.length,
     pendingReg: rowsWithIssues.filter((r) => r.pendingReg).length,
-    namedMissingAdm: rowsWithIssues.filter((r) => r.namedMissingAdm).length,
-    missingAdm: rowsWithIssues.filter((r) => r.missingAdm).length,
+    missingName: rowsWithIssues.filter((r) => r.missingName).length,
+    unassignedMeta: rowsWithIssues.filter((r) => r.unassignedMeta).length,
     noAttempts: rowsWithIssues.filter((r) => r.noAttempts).length,
   };
 
@@ -220,24 +223,24 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                 Pending Reg No ({counts.pendingReg})
               </button>
               <button
-                onClick={() => setFilter('named-missing-adm')}
+                onClick={() => setFilter('missing-name')}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  filter === 'named-missing-adm'
+                  filter === 'missing-name'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                Named Missing Adm No ({counts.namedMissingAdm})
+                Missing Name ({counts.missingName})
               </button>
               <button
-                onClick={() => setFilter('missing-adm')}
+                onClick={() => setFilter('unassigned-meta')}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  filter === 'missing-adm'
+                  filter === 'unassigned-meta'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                All Missing Adm No ({counts.missingAdm})
+                Unassigned Branch/Batch ({counts.unassignedMeta})
               </button>
               <button
                 onClick={() => setFilter('no-attempts')}
@@ -255,7 +258,7 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search name, register or admission no..."
+                placeholder="Search register no, name, or branch..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full text-xs pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200"
@@ -263,21 +266,15 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
             </div>
           </div>
 
-          {filter === 'named-missing-adm' && (
-            <div className="px-3.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
-              Showing students who already have real names &amp; register numbers from PDFs but no Admission No. Adding Admission Nos here is optional (leave batches like Mechanical 2022-26 as-is if not needed).
-            </div>
-          )}
-
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
                   <tr>
+                    <th className="py-2.5 px-4">Register No</th>
                     <th className="py-2.5 px-4">Student Name</th>
                     <th className="py-2.5 px-3">Branch / Batch</th>
-                    <th className="py-2.5 px-4">Admission No</th>
-                    <th className="py-2.5 px-4">Register No</th>
+                    <th className="py-2.5 px-4">Admission No (Optional)</th>
                     <th className="py-2.5 px-3 text-center">Results</th>
                     <th className="py-2.5 px-4">Status</th>
                   </tr>
@@ -290,37 +287,10 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredRows.map(({ student, pendingReg, missingAdm, attemptCount, issues }) => (
+                    filteredRows.map(({ student, pendingReg, attemptCount, issues }) => {
+                      const hasAdm = Boolean(student.admissionNumber && student.admissionNumber.trim() !== '');
+                      return (
                       <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                          {formatReportStudentName(student)}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-[11px]">
-                          {student.branchCode} · {student.batchName}
-                        </td>
-                        <td className="py-2 px-4 font-mono">
-                          {missingAdm ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                placeholder="Admission No"
-                                value={admInputs[student.id] ?? ''}
-                                onChange={(e) =>
-                                  setAdmInputs((prev) => ({ ...prev, [student.id]: e.target.value }))
-                                }
-                                className="w-28 px-2 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded"
-                              />
-                              <button
-                                onClick={() => handleSaveAdm(student.id)}
-                                className="px-2 py-1 text-[11px] font-semibold bg-slate-900 dark:bg-indigo-600 text-white rounded cursor-pointer"
-                              >
-                                Save
-                              </button>
-                            </div>
-                          ) : (
-                            student.admissionNumber
-                          )}
-                        </td>
                         <td className="py-2 px-4 font-mono">
                           {pendingReg ? (
                             <div className="flex items-center gap-1.5">
@@ -346,6 +316,35 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                             </span>
                           )}
                         </td>
+                        <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
+                          {formatReportStudentName(student)}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px]">
+                          {student.branchCode} · {student.batchName}
+                        </td>
+                        <td className="py-2 px-4 font-mono text-slate-500">
+                          {hasAdm ? (
+                            student.admissionNumber
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                placeholder="Optional"
+                                value={admInputs[student.id] ?? ''}
+                                onChange={(e) =>
+                                  setAdmInputs((prev) => ({ ...prev, [student.id]: e.target.value }))
+                                }
+                                className="w-24 px-2 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded"
+                              />
+                              <button
+                                onClick={() => handleSaveAdm(student.id)}
+                                className="px-2 py-1 text-[11px] font-semibold bg-slate-700 dark:bg-indigo-600 text-white rounded cursor-pointer"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3 text-center font-mono tabular-nums">
                           {attemptCount}
                         </td>
@@ -362,7 +361,8 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

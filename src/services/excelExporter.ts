@@ -116,7 +116,12 @@ export async function generateTemplate1Excel(teacherId: string): Promise<Blob> {
 
 export async function generateTemplate2Excel(batchName: string, branchCode?: string): Promise<Blob> {
   const data = dbService.getSupplementaryStatus(batchName, branchCode);
-  return renderSpecToExcelJS(buildTemplate2Spec(data));
+  return renderSpecToExcelJS(
+    buildTemplate2Spec({
+      ...data,
+      unknownSemBacklogs: data.diagnostics?.unknownSemBacklogs ?? 0,
+    })
+  );
 }
 
 export async function generateTemplate3Excel(academicYear: string): Promise<Blob> {

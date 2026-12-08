@@ -26,10 +26,34 @@ export interface BranchStudentGroup {
 const VALID_BRANCH_CODES = new Set<string>(BRANCH_DISPLAY_ORDER.map((b) => b.code));
 
 export function normalizeCsDivision(division?: string): 'A Batch' | 'B Batch' | undefined {
-  const clean = String(division || '').trim().toUpperCase();
+  const clean = String(division || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\-_]+/g, ' ')
+    .replace(/\s+/g, ' ');
   if (!clean) return undefined;
-  if (clean === 'A' || clean === 'A BATCH' || clean === 'CSE A' || clean === 'CS A') return 'A Batch';
-  if (clean === 'B' || clean === 'B BATCH' || clean === 'CSE B' || clean === 'CS B') return 'B Batch';
+  if (
+    clean === 'A' ||
+    clean === 'A BATCH' ||
+    clean === 'BATCH A' ||
+    clean === 'SECTION A' ||
+    clean === 'SEC A' ||
+    clean === 'CSE A' ||
+    clean === 'CS A'
+  ) {
+    return 'A Batch';
+  }
+  if (
+    clean === 'B' ||
+    clean === 'B BATCH' ||
+    clean === 'BATCH B' ||
+    clean === 'SECTION B' ||
+    clean === 'SEC B' ||
+    clean === 'CSE B' ||
+    clean === 'CS B'
+  ) {
+    return 'B Batch';
+  }
   return undefined;
 }
 
